@@ -1,8 +1,8 @@
 import { parseM3UContent } from "@/lib/m3uParser";
 import { LiveChannel, VodItem } from "@/types/iptv";
 
-const MAX_M3U_CHANNELS = 800;
-const MAX_M3U_VOD = 300;
+const MAX_M3U_CHANNELS = 25000;
+const MAX_M3U_VOD = 25000;
 
 export async function fetchRemoteM3U(url: string): Promise<string> {
   const trimmed = url.trim();

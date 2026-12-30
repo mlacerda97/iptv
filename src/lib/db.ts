@@ -7,7 +7,9 @@ import {
   INITIAL_PLAYLISTS,
   INITIAL_VOD_ITEMS,
 } from "@/data/mockCatalog";
+import { ParsedEpgProgram } from "@/lib/epgParser";
 import {
+  EpgProgram,
   Episode,
   LiveChannel,
   PairedDevice,
@@ -26,6 +28,7 @@ function initSchema(db: DatabaseSync) {
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
+    PRAGMA synchronous = NORMAL;
 
     CREATE TABLE IF NOT EXISTS playlists (
       id TEXT PRIMARY KEY,
@@ -48,6 +51,7 @@ function initSchema(db: DatabaseSync) {
 
     CREATE TABLE IF NOT EXISTS channels (
       id TEXT PRIMARY KEY,
+      tvg_id TEXT,
       playlist_id TEXT NOT NULL,
       number TEXT NOT NULL,
       name TEXT NOT NULL,
@@ -63,9 +67,6 @@ function initSchema(db: DatabaseSync) {
       sort_order INTEGER NOT NULL DEFAULT 0,
       FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE
     );
-
-    CREATE INDEX IF NOT EXISTS idx_channels_playlist ON channels(playlist_id);
-    CREATE INDEX IF NOT EXISTS idx_channels_category ON channels(category);
 
     CREATE TABLE IF NOT EXISTS vod_items (
       id TEXT PRIMARY KEY,
@@ -94,7 +95,16 @@ function initSchema(db: DatabaseSync) {
       FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE
     );
 
-    CREATE INDEX IF NOT EXISTS idx_vod_playlist ON vod_items(playlist_id);
+    CREATE TABLE IF NOT EXISTS epg_programs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      epg_source TEXT NOT NULL,
+      channel_tvg_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      category TEXT NOT NULL,
+      start_ts INTEGER NOT NULL,
+      end_ts INTEGER NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS favorites (
       media_key TEXT PRIMARY KEY,
@@ -130,6 +140,25 @@ function initSchema(db: DatabaseSync) {
       ip_masked TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+  `);
+
+  // Migração segura caso o banco da Fase 2 já exista sem a coluna tvg_id
+  const cols = db
+    .prepare("PRAGMA table_info(channels)")
+    .all() as unknown as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === "tvg_id")) {
+    db.exec("ALTER TABLE channels ADD COLUMN tvg_id TEXT");
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_channels_playlist ON channels(playlist_id);
+    CREATE INDEX IF NOT EXISTS idx_channels_category ON channels(category);
+    CREATE INDEX IF NOT EXISTS idx_channels_name ON channels(name);
+    CREATE INDEX IF NOT EXISTS idx_channels_tvg_id ON channels(tvg_id);
+    CREATE INDEX IF NOT EXISTS idx_vod_playlist ON vod_items(playlist_id);
+    CREATE INDEX IF NOT EXISTS idx_vod_type_title ON vod_items(type, title);
+    CREATE INDEX IF NOT EXISTS idx_epg_channel_time ON epg_programs(channel_tvg_id, start_ts, end_ts);
+    CREATE INDEX IF NOT EXISTS idx_epg_source ON epg_programs(epg_source);
   `);
 }
 
@@ -168,14 +197,15 @@ function seedIfEmpty(db: DatabaseSync) {
 
   const insertChannel = db.prepare(`
     INSERT INTO channels (
-      id, playlist_id, number, name, short_code, category, stream_url,
+      id, tvg_id, playlist_id, number, name, short_code, category, stream_url,
       logo_url, accent_from, accent_to, quality, current_program_json, next_programs_json, sort_order
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   INITIAL_CHANNELS.forEach((ch, idx) => {
     insertChannel.run(
       ch.id,
+      ch.tvgId ?? ch.id,
       ch.playlistId,
       ch.number,
       ch.name,
@@ -275,6 +305,8 @@ function seedIfEmpty(db: DatabaseSync) {
   });
 }
 
+let schemaInitializedForModule = false;
+
 export function getDb(): DatabaseSync {
   if (!globalThis.__luminaDb) {
     if (!fs.existsSync(DATA_DIR)) {
@@ -284,6 +316,10 @@ export function getDb(): DatabaseSync {
     initSchema(db);
     seedIfEmpty(db);
     globalThis.__luminaDb = db;
+    schemaInitializedForModule = true;
+  } else if (!schemaInitializedForModule) {
+    initSchema(globalThis.__luminaDb);
+    schemaInitializedForModule = true;
   }
   return globalThis.__luminaDb;
 }
@@ -314,6 +350,368 @@ export function getPlaylistRowById(id: string): StoredPlaylistRow | undefined {
     .get(id) as StoredPlaylistRow | undefined;
 }
 
+function formatClock(ts: number): string {
+  return new Date(ts).toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+interface EpgRow {
+  id: number;
+  channel_tvg_id: string;
+  title: string;
+  description: string;
+  category: string;
+  start_ts: number;
+  end_ts: number;
+}
+
+function enrichChannelsWithEpg(db: DatabaseSync, channels: LiveChannel[]): LiveChannel[] {
+  if (channels.length === 0) return channels;
+
+  const epgCount = (
+    db.prepare("SELECT COUNT(*) as count FROM epg_programs").get() as { count: number }
+  ).count;
+  if (epgCount === 0) return channels;
+
+  const now = Date.now();
+  const lookupStmt = db.prepare(`
+    SELECT id, channel_tvg_id, title, description, category, start_ts, end_ts
+    FROM epg_programs
+    WHERE LOWER(channel_tvg_id) = ? AND end_ts > ?
+    ORDER BY start_ts ASC
+    LIMIT 5
+  `);
+
+  return channels.map((ch) => {
+    const keys = [ch.tvgId, ch.id]
+      .filter((k): k is string => Boolean(k))
+      .map((k) => k.toLowerCase());
+
+    let rows: EpgRow[] = [];
+    for (const key of keys) {
+      rows = lookupStmt.all(key, now) as unknown as EpgRow[];
+      if (rows.length > 0) break;
+    }
+
+    if (rows.length === 0) return ch;
+
+    const currentRow =
+      rows.find((r) => r.start_ts <= now && r.end_ts > now) ?? rows[0];
+    const upcomingRows = rows.filter((r) => r.id !== currentRow.id && r.start_ts >= now);
+
+    const span = Math.max(1, currentRow.end_ts - currentRow.start_ts);
+    const progress =
+      currentRow.start_ts <= now
+        ? Math.max(1, Math.min(99, Math.round(((now - currentRow.start_ts) / span) * 100)))
+        : 0;
+
+    const currentProgram: EpgProgram = {
+      id: `epg-db-${currentRow.id}`,
+      title: currentRow.title,
+      description: currentRow.description,
+      startTime: formatClock(currentRow.start_ts),
+      endTime: formatClock(currentRow.end_ts),
+      progress,
+      category: currentRow.category,
+    };
+
+    const nextPrograms: EpgProgram[] = upcomingRows.slice(0, 4).map((r) => ({
+      id: `epg-db-${r.id}`,
+      title: r.title,
+      description: r.description,
+      startTime: formatClock(r.start_ts),
+      endTime: formatClock(r.end_ts),
+      progress: 0,
+      category: r.category,
+    }));
+
+    return {
+      ...ch,
+      currentProgram,
+      nextPrograms: nextPrograms.length > 0 ? nextPrograms : ch.nextPrograms,
+    };
+  });
+}
+
+interface ChannelDbRow {
+  id: string;
+  tvg_id: string | null;
+  playlist_id: string;
+  number: string;
+  name: string;
+  short_code: string;
+  category: string;
+  stream_url: string;
+  logo_url: string | null;
+  accent_from: string;
+  accent_to: string;
+  quality: "4K" | "FHD" | "HD";
+  current_program_json: string;
+  next_programs_json: string;
+}
+
+interface VodDbRow {
+  id: string;
+  playlist_id: string;
+  type: "movie" | "series";
+  title: string;
+  subtitle: string | null;
+  synopsis: string;
+  year: number;
+  rating: string;
+  score: string;
+  duration: string;
+  genres_json: string;
+  quality_badges_json: string;
+  stream_url: string;
+  poster_url: string | null;
+  xtream_series_id: string | null;
+  accent_from: string;
+  accent_to: string;
+  accent_glow: string;
+  tagline: string | null;
+  featured: number;
+  seasons: number | null;
+  episodes_json: string | null;
+}
+
+function mapChannelRow(c: ChannelDbRow, favoriteSet: Set<string>): LiveChannel {
+  return {
+    id: c.id,
+    tvgId: c.tvg_id ?? undefined,
+    playlistId: c.playlist_id,
+    number: c.number,
+    name: c.name,
+    shortCode: c.short_code,
+    category: c.category,
+    streamUrl: c.stream_url,
+    logoUrl: c.logo_url ?? undefined,
+    accentFrom: c.accent_from,
+    accentTo: c.accent_to,
+    quality: c.quality,
+    isFavorite: favoriteSet.has(c.id),
+    currentProgram: JSON.parse(c.current_program_json),
+    nextPrograms: JSON.parse(c.next_programs_json),
+  };
+}
+
+function mapVodRow(
+  v: VodDbRow,
+  historyMap: Map<
+    string,
+    { position_seconds: number; progress_percent: number; label: string }
+  >
+): VodItem {
+  const hist = historyMap.get(v.id);
+  return {
+    id: v.id,
+    playlistId: v.playlist_id,
+    type: v.type,
+    title: v.title,
+    subtitle: v.subtitle ?? undefined,
+    synopsis: v.synopsis,
+    year: v.year,
+    rating: v.rating,
+    score: v.score,
+    duration: v.duration,
+    genres: JSON.parse(v.genres_json),
+    qualityBadges: JSON.parse(v.quality_badges_json),
+    streamUrl: v.stream_url,
+    posterUrl: v.poster_url ?? undefined,
+    xtreamSeriesId: v.xtream_series_id ?? undefined,
+    accentFrom: v.accent_from,
+    accentTo: v.accent_to,
+    accentGlow: v.accent_glow,
+    tagline: v.tagline ?? undefined,
+    featured: v.featured === 1,
+    seasons: v.seasons ?? undefined,
+    episodes: v.episodes_json ? (JSON.parse(v.episodes_json) as Episode[]) : undefined,
+    continueWatchingProgress: hist?.progress_percent,
+    continueWatchingLabel: hist?.label,
+    watchPositionSeconds: hist?.position_seconds,
+  };
+}
+
+export function getEpgStats() {
+  const db = getDb();
+  const now = Date.now();
+  const totalPrograms = (
+    db
+      .prepare("SELECT COUNT(*) as count FROM epg_programs WHERE end_ts > ?")
+      .get(now) as { count: number }
+  ).count;
+  const distinctChannels = (
+    db
+      .prepare(
+        "SELECT COUNT(DISTINCT LOWER(channel_tvg_id)) as count FROM epg_programs WHERE end_ts > ?"
+      )
+      .get(now) as { count: number }
+  ).count;
+  return { totalPrograms, distinctChannels };
+}
+
+export function saveEpgPrograms(epgSource: string, programs: ParsedEpgProgram[]) {
+  const db = getDb();
+  const pruneBefore = Date.now() - 6 * 60 * 60 * 1000;
+
+  db.exec("BEGIN");
+  try {
+    db.prepare("DELETE FROM epg_programs WHERE epg_source = ?").run(epgSource);
+    db.prepare("DELETE FROM epg_programs WHERE end_ts < ?").run(pruneBefore);
+
+    const insert = db.prepare(`
+      INSERT INTO epg_programs (
+        epg_source, channel_tvg_id, title, description, category, start_ts, end_ts
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const p of programs) {
+      insert.run(
+        epgSource,
+        p.channelTvgId,
+        p.title,
+        p.description,
+        p.category,
+        p.startTs,
+        p.endTs
+      );
+    }
+
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+export function queryCatalog(params: {
+  type: "live" | "movie" | "series";
+  category?: string;
+  q?: string;
+  favoritesOnly?: boolean;
+  limit?: number;
+  offset?: number;
+}) {
+  const db = getDb();
+  const limit = Math.min(2000, Math.max(1, params.limit ?? 150));
+  const offset = Math.max(0, params.offset ?? 0);
+  const q = params.q?.trim().toLowerCase() ?? "";
+
+  const favRows = db
+    .prepare("SELECT media_key, media_type FROM favorites")
+    .all() as unknown as Array<{ media_key: string; media_type: string }>;
+  const favLive = new Set(favRows.filter((r) => r.media_type === "live").map((r) => r.media_key));
+  const favVod = new Set(favRows.filter((r) => r.media_type === "vod").map((r) => r.media_key));
+
+  if (params.type === "live") {
+    const hiddenRows = db
+      .prepare("SELECT category FROM category_prefs WHERE visible = 0")
+      .all() as unknown as Array<{ category: string }>;
+    const hiddenSet = new Set(hiddenRows.map((h) => h.category));
+
+    const where: string[] = [];
+    const args: Array<string | number> = [];
+
+    if (params.category && params.category !== "Todos" && params.category !== "Favoritos") {
+      where.push("c.category = ?");
+      args.push(params.category);
+    }
+    if (q) {
+      where.push(
+        "(LOWER(c.name) LIKE ? OR LOWER(c.category) LIKE ? OR c.number LIKE ? OR LOWER(c.current_program_json) LIKE ?)"
+      );
+      const pattern = `%${q}%`;
+      args.push(pattern, pattern, pattern, pattern);
+    }
+    if (params.favoritesOnly || params.category === "Favoritos") {
+      where.push("EXISTS (SELECT 1 FROM favorites f WHERE f.media_key = c.id AND f.media_type = 'live')");
+    }
+    if (hiddenSet.size > 0) {
+      const placeholders = Array.from(hiddenSet).map(() => "?").join(",");
+      where.push(`c.category NOT IN (${placeholders})`);
+      args.push(...Array.from(hiddenSet));
+    }
+
+    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const total = (
+      db
+        .prepare(`SELECT COUNT(*) as count FROM channels c ${whereSql}`)
+        .get(...args) as { count: number }
+    ).count;
+
+    const rows = db
+      .prepare(
+        `SELECT c.* FROM channels c
+         INNER JOIN playlists p ON p.id = c.playlist_id
+         ${whereSql}
+         ORDER BY p.created_at DESC, c.sort_order ASC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...args, limit, offset) as unknown as ChannelDbRow[];
+
+    const mapped = enrichChannelsWithEpg(
+      db,
+      rows.map((r) => mapChannelRow(r, favLive))
+    );
+
+    return { items: mapped, total, limit, offset };
+  }
+
+  // VOD (movie | series)
+  const historyRows = db
+    .prepare("SELECT media_key, position_seconds, progress_percent, label FROM watch_history")
+    .all() as unknown as Array<{
+    media_key: string;
+    position_seconds: number;
+    progress_percent: number;
+    label: string;
+  }>;
+  const historyMap = new Map(historyRows.map((h) => [h.media_key, h]));
+
+  const where: string[] = ["v.type = ?"];
+  const args: Array<string | number> = [params.type];
+
+  if (params.category && params.category !== "Todos") {
+    where.push("LOWER(v.genres_json) LIKE ?");
+    args.push(`%${params.category.toLowerCase()}%`);
+  }
+  if (q) {
+    where.push("(LOWER(v.title) LIKE ? OR LOWER(v.synopsis) LIKE ? OR LOWER(v.genres_json) LIKE ?)");
+    const pattern = `%${q}%`;
+    args.push(pattern, pattern, pattern);
+  }
+  if (params.favoritesOnly) {
+    where.push("EXISTS (SELECT 1 FROM favorites f WHERE f.media_key = v.id AND f.media_type = 'vod')");
+  }
+
+  const whereSql = `WHERE ${where.join(" AND ")}`;
+  const total = (
+    db
+      .prepare(`SELECT COUNT(*) as count FROM vod_items v ${whereSql}`)
+      .get(...args) as { count: number }
+  ).count;
+
+  const rows = db
+    .prepare(
+      `SELECT v.* FROM vod_items v
+       INNER JOIN playlists p ON p.id = v.playlist_id
+       ${whereSql}
+       ORDER BY p.created_at DESC, v.sort_order ASC
+       LIMIT ? OFFSET ?`
+    )
+    .all(...args, limit, offset) as unknown as VodDbRow[];
+
+  return {
+    items: rows.map((r) => mapVodRow(r, historyMap)),
+    total,
+    limit,
+    offset,
+    myListCount: favVod.size,
+  };
+}
+
 export function getBootstrapData() {
   const db = getDb();
 
@@ -342,6 +740,7 @@ export function getBootstrapData() {
   const favoriteChannelIds = favRows
     .filter((r) => r.media_type === "live")
     .map((r) => r.media_key);
+  const favLiveSet = new Set(favoriteChannelIds);
   const myListIds = favRows
     .filter((r) => r.media_type === "vod")
     .map((r) => r.media_key);
@@ -358,106 +757,43 @@ export function getBootstrapData() {
 
   const historyMap = new Map(historyRows.map((h) => [h.media_key, h]));
 
+  const totalChannels = (
+    db.prepare("SELECT COUNT(*) as count FROM channels").get() as { count: number }
+  ).count;
+  const totalVod = (
+    db.prepare("SELECT COUNT(*) as count FROM vod_items").get() as { count: number }
+  ).count;
+
+  const categorySummary = db
+    .prepare("SELECT category as name, COUNT(*) as count FROM channels GROUP BY category ORDER BY count DESC")
+    .all() as unknown as Array<{ name: string; count: number }>;
+
+  // Janela inicial rápida (até 400 canais e 200 VOD) para abertura em < 100ms mesmo com 25.000 itens no banco;
+  // filtros/buscas e "carregar mais" consultam /api/catalog diretamente no SQLite.
   const channelRows = db
     .prepare(
       `SELECT c.* FROM channels c
        INNER JOIN playlists p ON p.id = c.playlist_id
-       ORDER BY p.created_at DESC, c.sort_order ASC`
+       ORDER BY p.created_at DESC, c.sort_order ASC
+       LIMIT 400`
     )
-    .all() as unknown as Array<{
-    id: string;
-    playlist_id: string;
-    number: string;
-    name: string;
-    short_code: string;
-    category: string;
-    stream_url: string;
-    logo_url: string | null;
-    accent_from: string;
-    accent_to: string;
-    quality: "4K" | "FHD" | "HD";
-    current_program_json: string;
-    next_programs_json: string;
-  }>;
+    .all() as unknown as ChannelDbRow[];
 
-  const channels: LiveChannel[] = channelRows.map((c) => ({
-    id: c.id,
-    playlistId: c.playlist_id,
-    number: c.number,
-    name: c.name,
-    shortCode: c.short_code,
-    category: c.category,
-    streamUrl: c.stream_url,
-    logoUrl: c.logo_url ?? undefined,
-    accentFrom: c.accent_from,
-    accentTo: c.accent_to,
-    quality: c.quality,
-    isFavorite: favoriteChannelIds.includes(c.id),
-    currentProgram: JSON.parse(c.current_program_json),
-    nextPrograms: JSON.parse(c.next_programs_json),
-  }));
+  const channels = enrichChannelsWithEpg(
+    db,
+    channelRows.map((c) => mapChannelRow(c, favLiveSet))
+  );
 
   const vodRows = db
     .prepare(
       `SELECT v.* FROM vod_items v
        INNER JOIN playlists p ON p.id = v.playlist_id
-       ORDER BY p.created_at DESC, v.sort_order ASC`
+       ORDER BY v.featured DESC, p.created_at DESC, v.sort_order ASC
+       LIMIT 200`
     )
-    .all() as unknown as Array<{
-    id: string;
-    playlist_id: string;
-    type: "movie" | "series";
-    title: string;
-    subtitle: string | null;
-    synopsis: string;
-    year: number;
-    rating: string;
-    score: string;
-    duration: string;
-    genres_json: string;
-    quality_badges_json: string;
-    stream_url: string;
-    poster_url: string | null;
-    xtream_series_id: string | null;
-    accent_from: string;
-    accent_to: string;
-    accent_glow: string;
-    tagline: string | null;
-    featured: number;
-    seasons: number | null;
-    episodes_json: string | null;
-  }>;
+    .all() as unknown as VodDbRow[];
 
-  const vodItems: VodItem[] = vodRows.map((v) => {
-    const hist = historyMap.get(v.id);
-    return {
-      id: v.id,
-      playlistId: v.playlist_id,
-      type: v.type,
-      title: v.title,
-      subtitle: v.subtitle ?? undefined,
-      synopsis: v.synopsis,
-      year: v.year,
-      rating: v.rating,
-      score: v.score,
-      duration: v.duration,
-      genres: JSON.parse(v.genres_json),
-      qualityBadges: JSON.parse(v.quality_badges_json),
-      streamUrl: v.stream_url,
-      posterUrl: v.poster_url ?? undefined,
-      xtreamSeriesId: v.xtream_series_id ?? undefined,
-      accentFrom: v.accent_from,
-      accentTo: v.accent_to,
-      accentGlow: v.accent_glow,
-      tagline: v.tagline ?? undefined,
-      featured: v.featured === 1,
-      seasons: v.seasons ?? undefined,
-      episodes: v.episodes_json ? (JSON.parse(v.episodes_json) as Episode[]) : undefined,
-      continueWatchingProgress: hist?.progress_percent,
-      continueWatchingLabel: hist?.label,
-      watchPositionSeconds: hist?.position_seconds,
-    };
-  });
+  const vodItems = vodRows.map((v) => mapVodRow(v, historyMap));
 
   const prefRows = db
     .prepare("SELECT category, visible, pin_protected FROM category_prefs")
@@ -505,6 +841,12 @@ export function getBootstrapData() {
     hiddenCategories,
     pinCategories,
     devices,
+    totals: {
+      channels: totalChannels,
+      vod: totalVod,
+      epg: getEpgStats(),
+    },
+    categorySummary,
   };
 }
 
@@ -558,14 +900,15 @@ export function saveImportedPlaylist(params: {
 
     const insertChannel = db.prepare(`
       INSERT INTO channels (
-        id, playlist_id, number, name, short_code, category, stream_url,
+        id, tvg_id, playlist_id, number, name, short_code, category, stream_url,
         logo_url, accent_from, accent_to, quality, current_program_json, next_programs_json, sort_order
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     params.channels.forEach((ch, idx) => {
       insertChannel.run(
         ch.id,
+        ch.tvgId ?? null,
         params.id,
         ch.number,
         ch.name,
@@ -695,8 +1038,7 @@ export function upsertWatchHistory(params: {
     1,
     Math.round((params.durationSeconds - params.positionSeconds) / 60)
   );
-  const label =
-    progress >= 95 ? "Concluído" : `Restam ${remainingMin} min`;
+  const label = progress >= 95 ? "Concluído" : `Restam ${remainingMin} min`;
 
   db.prepare(`
     INSERT INTO watch_history (

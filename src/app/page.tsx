@@ -15,12 +15,17 @@ import {
   PlaylistSource,
   VodItem,
 } from "@/types/iptv";
+import { useSpatialNavigation } from "@/lib/useSpatialNavigation";
 import { NavSection, SidebarNav } from "@/components/SidebarNav";
 import { HomeView } from "@/components/HomeView";
 import { LiveTvView } from "@/components/LiveTvView";
 import { CatalogView, VodDetailModal } from "@/components/CatalogView";
 import { SearchView } from "@/components/SearchView";
-import { AdminPanelView, ImportRequestPayload } from "@/components/AdminPanelView";
+import {
+  AdminPanelView,
+  EpgSyncPayload,
+  ImportRequestPayload,
+} from "@/components/AdminPanelView";
 import { VideoPlayerModal } from "@/components/VideoPlayerModal";
 
 interface BootstrapResponse {
@@ -32,6 +37,12 @@ interface BootstrapResponse {
   hiddenCategories: string[];
   pinCategories: string[];
   devices: PairedDevice[];
+  totals?: {
+    channels: number;
+    vod: number;
+    epg: { totalPrograms: number; distinctChannels: number };
+  };
+  categorySummary?: Array<{ name: string; count: number }>;
 }
 
 export default function LuminaTvApp() {
@@ -42,6 +53,14 @@ export default function LuminaTvApp() {
   const [channels, setChannels] = useState<LiveChannel[]>(INITIAL_CHANNELS);
   const [vodItems, setVodItems] = useState<VodItem[]>(INITIAL_VOD_ITEMS);
   const [devices, setDevices] = useState<PairedDevice[]>(INITIAL_DEVICES);
+  const [totals, setTotals] = useState({
+    channels: INITIAL_CHANNELS.length,
+    vod: INITIAL_VOD_ITEMS.length,
+    epg: { totalPrograms: 0, distinctChannels: 0 },
+  });
+  const [categorySummary, setCategorySummary] = useState<
+    Array<{ name: string; count: number }>
+  >([]);
 
   const [favoriteChannelIds, setFavoriteChannelIds] = useState<string[]>(
     INITIAL_CHANNELS.filter((c) => c.isFavorite).map((c) => c.id)
@@ -62,6 +81,8 @@ export default function LuminaTvApp() {
     setHiddenCategories(data.hiddenCategories);
     setPinCategories(data.pinCategories);
     setDevices(data.devices);
+    if (data.totals) setTotals(data.totals);
+    if (data.categorySummary) setCategorySummary(data.categorySummary);
   }, []);
 
   // Hidrata todo o estado salvo no banco SQLite ao abrir o app
@@ -69,14 +90,25 @@ export default function LuminaTvApp() {
     fetch("/api/bootstrap", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : Promise.reject()))
       .then((data: BootstrapResponse) => applyBootstrap(data))
-      .catch(() => {
-        // Mantém catálogo inicial em memória caso o backend esteja indisponível
-      });
+      .catch(() => {});
   }, [applyBootstrap]);
 
   useEffect(() => {
     document.body.dataset.tvMode = tvMode ? "true" : "false";
   }, [tvMode]);
+
+  // Motor global de navegação espacial D-Pad (↑↓←→, Enter/OK, Voltar)
+  const handleBackNavigation = useCallback(() => {
+    if (section !== "home") {
+      setSection("home");
+      window.scrollTo({ top: 0 });
+    }
+  }, [section]);
+
+  useSpatialNavigation({
+    enabled: true,
+    onBack: handleBackNavigation,
+  });
 
   const visibleChannels = useMemo(
     () => channels.filter((c) => !hiddenCategories.includes(c.category)),
@@ -238,6 +270,30 @@ export default function LuminaTvApp() {
     }
   };
 
+  const handleSyncEpg = async (
+    payload: EpgSyncPayload
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const res = await fetch("/api/epg/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as {
+        message?: string;
+        error?: string;
+        bootstrap?: BootstrapResponse;
+      };
+      if (!res.ok) {
+        return { ok: false, message: data.error || "Erro ao sincronizar EPG XMLTV." };
+      }
+      if (data.bootstrap) applyBootstrap(data.bootstrap);
+      return { ok: true, message: data.message || "EPG sincronizado com sucesso!" };
+    } catch {
+      return { ok: false, message: "Falha ao comunicar com o servidor de EPG." };
+    }
+  };
+
   const handleRemovePlaylist = async (playlistId: string) => {
     setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
     setChannels((prev) => prev.filter((c) => c.playlistId !== playlistId));
@@ -351,6 +407,9 @@ export default function LuminaTvApp() {
           {section === "live" && (
             <LiveTvView
               channels={visibleChannels}
+              totalChannelsInDb={totals.channels}
+              categorySummary={categorySummary}
+              hiddenCategories={hiddenCategories}
               favoriteChannelIds={favoriteChannelIds}
               onToggleFavorite={handleToggleFavoriteChannel}
               onOpenFullscreenPlayer={handlePlayChannel}
@@ -362,6 +421,7 @@ export default function LuminaTvApp() {
             <CatalogView
               mode="movie"
               items={vodItems}
+              totalVodInDb={totals.vod}
               myListIds={myListIds}
               onSelectDetail={setSelectedVodDetail}
               onPlayVod={(item) => handlePlayVod(item)}
@@ -372,6 +432,7 @@ export default function LuminaTvApp() {
             <CatalogView
               mode="series"
               items={vodItems}
+              totalVodInDb={totals.vod}
               myListIds={myListIds}
               onSelectDetail={setSelectedVodDetail}
               onPlayVod={(item) => handlePlayVod(item)}
@@ -382,6 +443,7 @@ export default function LuminaTvApp() {
             <SearchView
               channels={visibleChannels}
               vodItems={vodItems}
+              totalInDb={totals.channels + totals.vod}
               onPlayChannel={handlePlayChannel}
               onSelectVodDetail={setSelectedVodDetail}
             />
@@ -391,11 +453,14 @@ export default function LuminaTvApp() {
             <AdminPanelView
               playlists={playlists}
               channels={channels}
+              categorySummary={categorySummary}
+              epgStats={totals.epg}
               hiddenCategories={hiddenCategories}
               pinCategories={pinCategories}
               devices={devices}
               onImportPlaylist={handleImportPlaylist}
               onSyncPlaylist={handleSyncPlaylist}
+              onSyncEpg={handleSyncEpg}
               onRemovePlaylist={handleRemovePlaylist}
               onToggleCategoryVisibility={handleToggleCategoryVisibility}
               onToggleCategoryPin={handleToggleCategoryPin}
@@ -409,6 +474,24 @@ export default function LuminaTvApp() {
           Imagens de demonstração: Blender Foundation (CC BY 3.0) e Unsplash.
         </footer>
       </div>
+
+      {/* Barra discreta de atalhos do Controle Remoto quando Modo TV está ativo */}
+      {tvMode && !activePlayback && (
+        <div className="pointer-events-none fixed bottom-4 left-1/2 z-40 hidden -translate-x-1/2 items-center gap-5 rounded-full border border-line bg-surface/95 px-5 py-2 text-xs font-medium text-soft shadow-[0_12px_36px_rgb(0_0_0/0.7)] md:flex">
+          <span>
+            <strong className="text-white">↑ ↓ ← →</strong> Navegar
+          </span>
+          <span>
+            <strong className="text-white">Enter / OK</strong> Selecionar
+          </span>
+          <span>
+            <strong className="text-white">ESC / Backspace</strong> Voltar
+          </span>
+          <span>
+            <strong className="text-lamp">C</strong> Zapping no Player
+          </span>
+        </div>
+      )}
 
       {/* Modal de Detalhes de Filmes / Séries */}
       <VodDetailModal

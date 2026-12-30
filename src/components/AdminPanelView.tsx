@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import {
+  CalendarClock,
   CheckCircle2,
   Database,
   Eye,
@@ -35,9 +36,17 @@ export interface ImportRequestPayload {
   xtreamPass?: string;
 }
 
+export interface EpgSyncPayload {
+  mode: "url" | "xml" | "demo";
+  epgUrl?: string;
+  xmlText?: string;
+}
+
 interface AdminPanelViewProps {
   playlists: PlaylistSource[];
   channels: LiveChannel[];
+  categorySummary: Array<{ name: string; count: number }>;
+  epgStats: { totalPrograms: number; distinctChannels: number };
   hiddenCategories: string[];
   pinCategories: string[];
   devices: PairedDevice[];
@@ -45,6 +54,7 @@ interface AdminPanelViewProps {
     payload: ImportRequestPayload
   ) => Promise<{ ok: boolean; message: string }>;
   onSyncPlaylist: (playlistId: string) => Promise<{ ok: boolean; message: string }>;
+  onSyncEpg: (payload: EpgSyncPayload) => Promise<{ ok: boolean; message: string }>;
   onRemovePlaylist: (playlistId: string) => Promise<void>;
   onToggleCategoryVisibility: (category: string) => void;
   onToggleCategoryPin: (category: string) => void;
@@ -55,20 +65,31 @@ interface AdminPanelViewProps {
 export function AdminPanelView({
   playlists,
   channels,
+  categorySummary,
+  epgStats,
   hiddenCategories,
   pinCategories,
   devices,
   onImportPlaylist,
   onSyncPlaylist,
+  onSyncEpg,
   onRemovePlaylist,
   onToggleCategoryVisibility,
   onToggleCategoryPin,
   onPairDevice,
   onRevokeDevice,
 }: AdminPanelViewProps) {
-  const [activeTab, setActiveTab] = useState<"playlists" | "categories" | "devices">(
-    "playlists"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "playlists" | "epg" | "categories" | "devices"
+  >("playlists");
+
+  // EPG XMLTV state
+  const [epgUrlInput, setEpgUrlInput] = useState("");
+  const [epgBusy, setEpgBusy] = useState(false);
+  const [epgFeedback, setEpgFeedback] = useState<{
+    type: "ok" | "err";
+    msg: string;
+  } | null>(null);
 
   // Import form state
   const [importMode, setImportMode] = useState<"m3u_text" | "m3u_url" | "xtream">("m3u_text");
@@ -90,12 +111,38 @@ export function AdminPanelView({
   const [pairingBusy, setPairingBusy] = useState(false);
 
   const allCategories = useMemo(() => {
+    if (categorySummary.length > 0) return categorySummary;
     const map = new Map<string, number>();
     channels.forEach((ch) => {
       map.set(ch.category, (map.get(ch.category) ?? 0) + 1);
     });
     return Array.from(map.entries()).map(([name, count]) => ({ name, count }));
-  }, [channels]);
+  }, [categorySummary, channels]);
+
+  const handleSyncEpgAction = async (payload: EpgSyncPayload) => {
+    setEpgBusy(true);
+    setEpgFeedback(null);
+    try {
+      const res = await onSyncEpg(payload);
+      setEpgFeedback({ type: res.ok ? "ok" : "err", msg: res.message });
+      if (res.ok && payload.mode === "url") setEpgUrlInput("");
+    } finally {
+      setEpgBusy(false);
+    }
+  };
+
+  const handleXmlFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const xmlText = String(reader.result ?? "");
+      if (xmlText.trim()) {
+        void handleSyncEpgAction({ mode: "xml", xmlText });
+      }
+    };
+    reader.readAsText(file);
+  };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -190,13 +237,16 @@ export function AdminPanelView({
         <div className="no-scrollbar flex max-w-full gap-1 overflow-x-auto rounded-full bg-surface p-1">
           {[
             { id: "playlists", label: "Listas M3U / Xtream" },
+            { id: "epg", label: "Guia EPG (XMLTV)" },
             { id: "categories", label: "Organizar Categorias" },
             { id: "devices", label: "Parear TV & Devices" },
           ].map((tab) => (
             <button
               key={tab.id}
               onClick={() =>
-                setActiveTab(tab.id as "playlists" | "categories" | "devices")
+                setActiveTab(
+                  tab.id as "playlists" | "epg" | "categories" | "devices"
+                )
               }
               className={`h-11 shrink-0 rounded-full px-4 text-sm font-semibold transition ${
                 activeTab === tab.id
@@ -507,6 +557,131 @@ export function AdminPanelView({
                   </p>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ABA 1.5: GUIA EPG XMLTV REAL */}
+      {activeTab === "epg" && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="rounded-2xl bg-surface p-6 lg:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-bold text-white">
+                  Sincronizar Guia de Programação (XMLTV)
+                </h2>
+                <p className="mt-1 text-sm text-muted">
+                  Suporta arquivos <code className="text-soft">.xml</code> e compactados{" "}
+                  <code className="text-soft">.xml.gz</code>. O servidor indexa a janela atual (-4h a +36h) no SQLite e atualiza a aba TV ao Vivo em tempo real.
+                </p>
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (epgUrlInput.trim()) {
+                  void handleSyncEpgAction({ mode: "url", epgUrl: epgUrlInput.trim() });
+                }
+              }}
+              className="mt-5 space-y-4"
+            >
+              <div>
+                <label className="mb-1.5 block text-sm font-medium text-soft">
+                  URL do arquivo XMLTV (.xml ou .xml.gz)
+                </label>
+                <div className="relative">
+                  <Link2 className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                  <input
+                    type="url"
+                    value={epgUrlInput}
+                    onChange={(e) => setEpgUrlInput(e.target.value)}
+                    placeholder="https://epg.exemplo/brasil.xml.gz"
+                    className="w-full rounded-xl border border-line bg-canvas py-2.5 pl-10 pr-4 text-base text-white caret-lamp placeholder:text-muted focus:border-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {epgFeedback && (
+                <div
+                  role="status"
+                  className={`rounded-xl border px-4 py-3 text-sm leading-relaxed ${
+                    epgFeedback.type === "ok"
+                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                      : "border-amber-500/35 bg-amber-500/10 text-amber-200"
+                  }`}
+                >
+                  {epgFeedback.msg}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="submit"
+                  disabled={epgBusy || !epgUrlInput.trim()}
+                  className="inline-flex h-12 items-center gap-2 rounded-lg bg-white px-6 text-base font-bold text-black transition-colors hover:bg-white/80 disabled:opacity-50"
+                >
+                  {epgBusy ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Processando XMLTV...
+                    </>
+                  ) : (
+                    <>
+                      <CalendarClock className="h-4 w-4" />
+                      Baixar & Indexar EPG
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={epgBusy}
+                  onClick={() => void handleSyncEpgAction({ mode: "demo" })}
+                  className="inline-flex h-12 items-center gap-2 rounded-lg bg-raised px-5 text-sm font-semibold text-white transition-colors hover:bg-line disabled:opacity-50"
+                >
+                  <Sparkles className="h-4 w-4 text-lamp" />
+                  Testar EPG XMLTV Agora
+                </button>
+
+                <label className="inline-flex h-12 cursor-pointer items-center gap-2 rounded-lg bg-raised px-5 text-sm font-semibold text-white transition-colors hover:bg-line">
+                  <FileUp className="h-4 w-4" />
+                  Enviar .xml
+                  <input
+                    type="file"
+                    accept=".xml"
+                    onChange={handleXmlFileUpload}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+            </form>
+          </div>
+
+          <div className="space-y-4 lg:col-span-5">
+            <div className="rounded-2xl bg-surface p-6">
+              <h2 className="text-xl font-bold text-white">Status do Guia EPG</h2>
+              <div className="mt-4 grid grid-cols-2 gap-3">
+                <div className="rounded-xl bg-raised p-4">
+                  <p className="text-xs font-medium text-muted">Programas ativos</p>
+                  <p className="mt-1 text-2xl font-extrabold tabular-nums text-white">
+                    {epgStats.totalPrograms.toLocaleString("pt-BR")}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-raised p-4">
+                  <p className="text-xs font-medium text-muted">Canais mapeados</p>
+                  <p className="mt-1 text-2xl font-extrabold tabular-nums text-lamp">
+                    {epgStats.distinctChannels.toLocaleString("pt-BR")}
+                  </p>
+                </div>
+              </div>
+              <p className="mt-4 text-xs leading-relaxed text-muted">
+                O vínculo entre canal e guia acontece automaticamente pelo{" "}
+                <code className="text-soft">tvg-id</code> da lista M3U ou{" "}
+                <code className="text-soft">epg_channel_id</code> do Xtream Codes. Clique em{" "}
+                <strong className="text-white">Testar EPG XMLTV Agora</strong> para ver a grade da TV ao Vivo atualizar com horários reais do seu relógio!
+              </p>
             </div>
           </div>
         </div>

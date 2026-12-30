@@ -12,6 +12,7 @@ export interface EpgProgram {
 
 export interface LiveChannel {
   id: string;
+  tvgId?: string;
   number: string;
   name: string;
   shortCode: string;

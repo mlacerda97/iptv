@@ -1,15 +1,19 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { Maximize2, Search, Star, Volume2, VolumeX } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Loader2, Maximize2, Search, Star, Volume2, VolumeX } from "lucide-react";
 import { LiveChannel } from "@/types/iptv";
-import { Backdrop, ChannelBadge, LiveTag, ProgressBar } from "./MediaArtwork";
+import { LiveTag, ProgressBar } from "./MediaArtwork";
 import { chipClass } from "./CatalogView";
 import { primaryButton, secondaryButton } from "./HomeView";
 import { HlsVideo } from "./HlsVideo";
+import { VirtualChannelList } from "./VirtualChannelList";
 
 interface LiveTvViewProps {
   channels: LiveChannel[];
+  totalChannelsInDb: number;
+  categorySummary: Array<{ name: string; count: number }>;
+  hiddenCategories: string[];
   favoriteChannelIds: string[];
   onToggleFavorite: (channelId: string) => void;
   onOpenFullscreenPlayer: (channel: LiveChannel) => void;
@@ -19,6 +23,9 @@ interface LiveTvViewProps {
 
 export function LiveTvView({
   channels,
+  totalChannelsInDb,
+  categorySummary,
+  hiddenCategories,
   favoriteChannelIds,
   onToggleFavorite,
   onOpenFullscreenPlayer,
@@ -29,12 +36,63 @@ export function LiveTvView({
   const [selectedChannelId, setSelectedChannelId] = useState<string>(channels[0]?.id ?? "");
   const [previewMuted, setPreviewMuted] = useState(true);
 
+  // Consulta sob demanda no SQLite quando o banco tem mais canais do que a janela inicial
+  const needsServerQuery = totalChannelsInDb > channels.length;
+  const [remoteChannels, setRemoteChannels] = useState<LiveChannel[] | null>(null);
+  const [remoteTotal, setRemoteTotal] = useState<number>(totalChannelsInDb);
+  const [loadingRemote, setLoadingRemote] = useState(false);
+  const [remoteLimit, setRemoteLimit] = useState(300);
+
+  useEffect(() => {
+    setRemoteLimit(300);
+  }, [selectedCategory, filterQuery]);
+
+  useEffect(() => {
+    if (!needsServerQuery) {
+      setRemoteChannels(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setLoadingRemote(true);
+      const sp = new URLSearchParams({
+        type: "live",
+        limit: String(remoteLimit),
+        offset: "0",
+      });
+      if (selectedCategory !== "Todos") sp.set("category", selectedCategory);
+      if (filterQuery.trim()) sp.set("q", filterQuery.trim());
+
+      fetch(`/api/catalog?${sp.toString()}`, { signal: controller.signal })
+        .then((res) => (res.ok ? res.json() : Promise.reject()))
+        .then((data: { items: LiveChannel[]; total: number }) => {
+          setRemoteChannels(data.items);
+          setRemoteTotal(data.total);
+        })
+        .catch(() => {})
+        .finally(() => setLoadingRemote(false));
+    }, 180);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [needsServerQuery, selectedCategory, filterQuery, remoteLimit, hiddenCategories]);
+
   const categories = useMemo(() => {
-    const unique = Array.from(new Set(channels.map((c) => c.category)));
-    return ["Todos", "Favoritos", ...unique];
-  }, [channels]);
+    const visibleSummary = categorySummary
+      .map((c) => c.name)
+      .filter((name) => !hiddenCategories.includes(name));
+    const fallbackUnique = Array.from(new Set(channels.map((c) => c.category)));
+    const source = visibleSummary.length > 0 ? visibleSummary : fallbackUnique;
+    return ["Todos", "Favoritos", ...source];
+  }, [categorySummary, hiddenCategories, channels]);
 
   const filteredChannels = useMemo(() => {
+    if (needsServerQuery && remoteChannels !== null) {
+      return remoteChannels;
+    }
     const q = filterQuery.trim().toLowerCase();
     return channels.filter((ch) => {
       const matchesCategory =
@@ -50,15 +108,24 @@ export function LiveTvView({
         ch.currentProgram.title.toLowerCase().includes(q);
       return matchesCategory && matchesQuery;
     });
-  }, [channels, selectedCategory, favoriteChannelIds, filterQuery]);
+  }, [needsServerQuery, remoteChannels, channels, selectedCategory, favoriteChannelIds, filterQuery]);
 
   const activeChannel =
     filteredChannels.find((c) => c.id === selectedChannelId) ?? filteredChannels[0] ?? channels[0];
 
+  const hasMoreRemote =
+    needsServerQuery && remoteChannels !== null && remoteChannels.length < remoteTotal;
+
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-3xl font-extrabold tracking-[-0.02em] sm:text-4xl">TV ao vivo</h1>
+        <div className="flex items-baseline gap-3">
+          <h1 className="text-3xl font-extrabold tracking-[-0.02em] sm:text-4xl">TV ao vivo</h1>
+          <span className="text-sm font-medium text-muted tabular-nums">
+            {needsServerQuery ? remoteTotal.toLocaleString("pt-BR") : filteredChannels.length}{" "}
+            canais
+          </span>
+        </div>
         <div className="relative w-full sm:w-72">
           <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
           <input
@@ -69,6 +136,9 @@ export function LiveTvView({
             placeholder="Filtrar canal ou programa"
             className="h-11 w-full rounded-full bg-raised pl-11 pr-4 text-base text-white caret-lamp placeholder:text-muted"
           />
+          {loadingRemote && (
+            <Loader2 className="absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted" />
+          )}
         </div>
       </div>
 
@@ -172,7 +242,7 @@ export function LiveTvView({
           </div>
         )}
 
-        {/* Guia de canais */}
+        {/* Guia de canais virtualizado (suporta 25.000+ canais liso a 60fps) */}
         <div>
           {filteredChannels.length === 0 ? (
             <div className="py-16 text-center">
@@ -188,66 +258,26 @@ export function LiveTvView({
               </button>
             </div>
           ) : (
-            <ul aria-label="Canais" className="space-y-1">
-              {filteredChannels.map((ch) => {
-                const isSelected = activeChannel?.id === ch.id;
-                const isFav = favoriteChannelIds.includes(ch.id);
-                return (
-                  <li
-                    key={ch.id}
-                    className={`flex items-center rounded-xl transition-colors ${
-                      isSelected ? "bg-raised" : "hover:bg-surface"
-                    }`}
+            <>
+              <VirtualChannelList
+                channels={filteredChannels}
+                activeChannelId={activeChannel?.id ?? ""}
+                favoriteChannelIds={favoriteChannelIds}
+                onSelectChannel={(ch) => setSelectedChannelId(ch.id)}
+                onOpenFullscreen={onOpenFullscreenPlayer}
+                onToggleFavorite={onToggleFavorite}
+              />
+              {hasMoreRemote && (
+                <div className="mt-4 flex justify-center">
+                  <button
+                    onClick={() => setRemoteLimit((l) => l + 400)}
+                    className={secondaryButton}
                   >
-                    <button
-                      onClick={() =>
-                        isSelected ? onOpenFullscreenPlayer(ch) : setSelectedChannelId(ch.id)
-                      }
-                      aria-current={isSelected}
-                      className="flex min-w-0 flex-1 items-center gap-4 rounded-xl p-2.5 text-left"
-                    >
-                      <span className="relative aspect-video w-28 shrink-0 overflow-hidden rounded-md xl:w-36">
-                        <Backdrop
-                          id={ch.id}
-                          accentFrom={ch.accentFrom}
-                          accentTo={ch.accentTo}
-                          width={360}
-                        />
-                        <span className="absolute inset-0 bg-linear-to-t from-black/70 to-transparent to-50%" />
-                        <ProgressBar
-                          value={ch.currentProgram.progress}
-                          className="absolute inset-x-2 bottom-2"
-                        />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium text-muted">
-                          {ch.number} {ch.name}
-                        </span>
-                        <span className="line-clamp-2 font-semibold leading-snug">
-                          {ch.currentProgram.title}
-                        </span>
-                        <span className="block truncate text-sm tabular-nums text-muted">
-                          {ch.nextPrograms[0]
-                            ? `${ch.nextPrograms[0].startTime} ${ch.nextPrograms[0].title}`
-                            : `até ${ch.currentProgram.endTime}`}
-                        </span>
-                      </span>
-                      <span className="max-xl:hidden">
-                        <ChannelBadge channel={ch} />
-                      </span>
-                    </button>
-                    <button
-                      onClick={() => onToggleFavorite(ch.id)}
-                      aria-label={`${ch.name} nos favoritos`}
-                      aria-pressed={isFav}
-                      className="mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:text-white"
-                    >
-                      <Star className={`h-5 w-5 ${isFav ? "fill-lamp text-lamp" : ""}`} />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+                    Carregar mais canais ({filteredChannels.length} de {remoteTotal})
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

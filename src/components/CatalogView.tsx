@@ -10,6 +10,7 @@ import { HeroCopy, primaryButton, secondaryButton } from "./HomeView";
 interface CatalogViewProps {
   mode: "movie" | "series";
   items: VodItem[];
+  totalVodInDb?: number;
   myListIds: string[];
   onSelectDetail: (item: VodItem) => void;
   onPlayVod: (item: VodItem) => void;
@@ -26,12 +27,47 @@ export const posterGrid =
 export function CatalogView({
   mode,
   items,
+  totalVodInDb = 0,
   myListIds,
   onSelectDetail,
   onPlayVod,
 }: CatalogViewProps) {
   const [selectedGenre, setSelectedGenre] = useState("Todos");
   const [onlyMyList, setOnlyMyList] = useState(false);
+  const [remoteLimit, setRemoteLimit] = useState(120);
+  const [remoteItems, setRemoteItems] = useState<VodItem[] | null>(null);
+  const [remoteTotal, setRemoteTotal] = useState<number>(0);
+
+  const needsServerQuery = totalVodInDb > items.length;
+
+  useEffect(() => {
+    setRemoteLimit(120);
+  }, [mode, selectedGenre, onlyMyList]);
+
+  useEffect(() => {
+    if (!needsServerQuery) {
+      setRemoteItems(null);
+      return;
+    }
+    const controller = new AbortController();
+    const sp = new URLSearchParams({
+      type: mode,
+      limit: String(remoteLimit),
+      offset: "0",
+    });
+    if (selectedGenre !== "Todos") sp.set("category", selectedGenre);
+    if (onlyMyList) sp.set("favoritesOnly", "1");
+
+    fetch(`/api/catalog?${sp.toString()}`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((data: { items: VodItem[]; total: number }) => {
+        setRemoteItems(data.items);
+        setRemoteTotal(data.total);
+      })
+      .catch(() => {});
+
+    return () => controller.abort();
+  }, [needsServerQuery, mode, selectedGenre, onlyMyList, remoteLimit]);
 
   const filteredByType = useMemo(() => items.filter((item) => item.type === mode), [items, mode]);
   const myListCount = filteredByType.filter((item) => myListIds.includes(item.id)).length;
@@ -50,11 +86,17 @@ export function CatalogView({
   // Ao trocar entre Filmes e Séries, o gênero escolhido pode não existir
   const genre = genres.includes(selectedGenre) ? selectedGenre : "Todos";
 
-  const visibleItems = filteredByType.filter(
-    (item) =>
-      (genre === "Todos" || item.genres.includes(genre)) &&
-      (!onlyMyList || myListIds.includes(item.id))
-  );
+  const visibleItems =
+    needsServerQuery && remoteItems !== null
+      ? remoteItems
+      : filteredByType.filter(
+          (item) =>
+            (genre === "Todos" || item.genres.includes(genre)) &&
+            (!onlyMyList || myListIds.includes(item.id))
+        );
+
+  const hasMoreRemote =
+    needsServerQuery && remoteItems !== null && remoteItems.length < remoteTotal;
 
   return (
     <div className="pb-12">
@@ -126,11 +168,23 @@ export function CatalogView({
             </button>
           </div>
         ) : (
-          <div className={`mt-5 ${posterGrid}`}>
-            {visibleItems.map((item) => (
-              <PosterCard key={item.id} item={item} onSelect={onSelectDetail} />
-            ))}
-          </div>
+          <>
+            <div className={`mt-5 ${posterGrid}`}>
+              {visibleItems.map((item) => (
+                <PosterCard key={item.id} item={item} onSelect={onSelectDetail} />
+              ))}
+            </div>
+            {hasMoreRemote && (
+              <div className="mt-8 flex justify-center">
+                <button
+                  onClick={() => setRemoteLimit((l) => l + 120)}
+                  className={secondaryButton}
+                >
+                  Carregar mais ({visibleItems.length} de {remoteTotal.toLocaleString("pt-BR")})
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

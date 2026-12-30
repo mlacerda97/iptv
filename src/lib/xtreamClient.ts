@@ -9,9 +9,9 @@ const PALETTES: Array<[string, string, string]> = [
   ["#451A03", "#F59E0B", "rgba(245, 158, 11, 0.3)"],
 ];
 
-const MAX_LIVE_CHANNELS = 600;
-const MAX_VOD_MOVIES = 250;
-const MAX_VOD_SERIES = 150;
+const MAX_LIVE_CHANNELS = 25000;
+const MAX_VOD_MOVIES = 25000;
+const MAX_VOD_SERIES = 10000;
 
 function normalizeHost(rawHost: string): string {
   const trimmed = rawHost.trim().replace(/\/+$/, "");
@@ -189,6 +189,7 @@ export async function syncXtreamServer(params: {
 
       return {
         id: `${params.playlistId}-live-${s.stream_id}`,
+        tvgId: s.epg_channel_id || undefined,
         playlistId: params.playlistId,
         number: String(s.num || 300 + idx + 1),
         name,

@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { Search, X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Loader2, Search, X } from "lucide-react";
 import { LiveChannel, VodItem } from "@/types/iptv";
 import { ChannelCard, PosterCard } from "./MediaArtwork";
 import { chipClass, posterGrid } from "./CatalogView";
@@ -9,6 +9,7 @@ import { chipClass, posterGrid } from "./CatalogView";
 interface SearchViewProps {
   channels: LiveChannel[];
   vodItems: VodItem[];
+  totalInDb: number;
   onPlayChannel: (channel: LiveChannel) => void;
   onSelectVodDetail: (item: VodItem) => void;
 }
@@ -18,14 +19,71 @@ const SUGGESTIONS = ["4K", "Esportes", "Ficção", "Cinema", "Sintel", "Notícia
 export function SearchView({
   channels,
   vodItems,
+  totalInDb,
   onPlayChannel,
   onSelectVodDetail,
 }: SearchViewProps) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
 
+  const [serverChannels, setServerChannels] = useState<LiveChannel[] | null>(null);
+  const [serverVod, setServerVod] = useState<VodItem[] | null>(null);
+  const [searching, setSearching] = useState(false);
+
+  // Busca direto no SQLite quando há texto (encontra em 25.000+ itens em <10ms)
+  useEffect(() => {
+    if (!q) {
+      setServerChannels(null);
+      setServerVod(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const [liveRes, movieRes, seriesRes] = await Promise.all([
+          fetch(`/api/catalog?type=live&limit=40&q=${encodeURIComponent(q)}`, {
+            signal: controller.signal,
+          }),
+          fetch(`/api/catalog?type=movie&limit=40&q=${encodeURIComponent(q)}`, {
+            signal: controller.signal,
+          }),
+          fetch(`/api/catalog?type=series&limit=40&q=${encodeURIComponent(q)}`, {
+            signal: controller.signal,
+          }),
+        ]);
+
+        if (liveRes.ok) {
+          const liveData = (await liveRes.json()) as { items: LiveChannel[] };
+          setServerChannels(liveData.items);
+        }
+        const combinedVod: VodItem[] = [];
+        if (movieRes.ok) {
+          const movieData = (await movieRes.json()) as { items: VodItem[] };
+          combinedVod.push(...movieData.items);
+        }
+        if (seriesRes.ok) {
+          const seriesData = (await seriesRes.json()) as { items: VodItem[] };
+          combinedVod.push(...seriesData.items);
+        }
+        setServerVod(combinedVod);
+      } catch {
+        // fallback silencioso para filtro local
+      } finally {
+        setSearching(false);
+      }
+    }, 200);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [q]);
+
   const matchingChannels = useMemo(() => {
     if (!q) return channels.slice(0, 4);
+    if (serverChannels !== null) return serverChannels;
     return channels.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
@@ -33,10 +91,11 @@ export function SearchView({
         c.currentProgram.title.toLowerCase().includes(q) ||
         c.quality.toLowerCase().includes(q)
     );
-  }, [channels, q]);
+  }, [channels, q, serverChannels]);
 
   const matchingVod = useMemo(() => {
     if (!q) return vodItems;
+    if (serverVod !== null) return serverVod;
     return vodItems.filter(
       (v) =>
         v.title.toLowerCase().includes(q) ||
@@ -44,9 +103,9 @@ export function SearchView({
         v.genres.some((g) => g.toLowerCase().includes(q)) ||
         v.qualityBadges.some((b) => b.toLowerCase().includes(q))
     );
-  }, [vodItems, q]);
+  }, [vodItems, q, serverVod]);
 
-  const nothing = matchingChannels.length === 0 && matchingVod.length === 0;
+  const nothing = !searching && matchingChannels.length === 0 && matchingVod.length === 0;
 
   return (
     <div>
@@ -58,10 +117,12 @@ export function SearchView({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           aria-label="Buscar canais, filmes, séries ou gêneros"
-          placeholder="Canais, filmes, séries ou gêneros"
+          placeholder={`Buscar em ${totalInDb.toLocaleString("pt-BR")} canais, filmes e séries`}
           className="h-18 w-full border-b-2 border-line bg-transparent pl-11 pr-12 text-2xl font-semibold text-white caret-lamp outline-none transition-colors placeholder:text-muted focus:border-white sm:text-3xl"
         />
-        {query && (
+        {searching ? (
+          <Loader2 className="absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 animate-spin text-muted" />
+        ) : query ? (
           <button
             onClick={() => setQuery("")}
             aria-label="Limpar busca"
@@ -69,7 +130,7 @@ export function SearchView({
           >
             <X className="h-5 w-5" />
           </button>
-        )}
+        ) : null}
       </div>
 
       <div className="mt-5 flex flex-wrap gap-2">
@@ -115,7 +176,12 @@ export function SearchView({
           <h2 className="mb-4 text-xl font-bold sm:text-2xl">Ao vivo agora</h2>
           <div className="grid grid-cols-1 gap-x-4 gap-y-7 sm:grid-cols-[repeat(auto-fill,minmax(16rem,1fr))]">
             {matchingChannels.map((ch) => (
-              <ChannelCard key={ch.id} channel={ch} onPlay={onPlayChannel} className="w-full min-w-0" />
+              <ChannelCard
+                key={ch.id}
+                channel={ch}
+                onPlay={onPlayChannel}
+                className="w-full min-w-0"
+              />
             ))}
           </div>
         </section>

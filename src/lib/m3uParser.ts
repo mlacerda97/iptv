@@ -34,6 +34,7 @@ export function parseM3UContent(content: string, playlistId: string): LiveChanne
       const rawName = commaIdx >= 0 ? pendingMeta.slice(commaIdx + 1).trim() : "Canal Importado";
       const name = rawName || extractAttr(pendingMeta, "tvg-name") || `Canal ${channels.length + 1}`;
       const category = extractAttr(pendingMeta, "group-title") || "Importados";
+      const tvgId = extractAttr(pendingMeta, "tvg-id") || undefined;
       const logoUrl = extractAttr(pendingMeta, "tvg-logo");
       const palette = PALETTES[channels.length % PALETTES.length];
       const words = name.split(/\s+/).filter(Boolean);
@@ -50,6 +51,7 @@ export function parseM3UContent(content: string, playlistId: string): LiveChanne
 
       channels.push({
         id: `${playlistId}-ch-${channels.length + 1}`,
+        tvgId,
         number: String(200 + channels.length + 1),
         name,
         shortCode,

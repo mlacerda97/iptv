@@ -1,11 +1,27 @@
 import { NextRequest } from "next/server";
 import { encryptSecret } from "@/lib/crypto";
-import { getBootstrapData, saveImportedPlaylist } from "@/lib/db";
+import { getBootstrapData, saveEpgPrograms, saveImportedPlaylist } from "@/lib/db";
+import { fetchAndParseXmltvUrl } from "@/lib/epgParser";
 import { fetchRemoteM3U, parseM3UIntoMedia } from "@/lib/m3uServer";
 import { syncXtreamServer } from "@/lib/xtreamClient";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+async function trySyncEpg(epgUrl?: string): Promise<string> {
+  const trimmed = epgUrl?.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = await fetchAndParseXmltvUrl(trimmed);
+    if (parsed.programs.length > 0) {
+      saveEpgPrograms(trimmed, parsed.programs);
+      return ` EPG XMLTV sincronizado (${parsed.programs.length} programas ativos).`;
+    }
+    return "";
+  } catch {
+    return " (Lista salva, mas não foi possível baixar a URL de EPG agora.)";
+  }
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -55,8 +71,10 @@ export async function POST(request: NextRequest) {
           ? ` (mostrando os primeiros ${channels.length} canais e ${vodItems.length} VOD de ${totalFound} encontrados)`
           : "";
 
+      const epgNote = await trySyncEpg(body.epgUrl);
+
       return Response.json({
-        message: `${channels.length} canais e ${vodItems.length} títulos VOD importados e salvos no banco${cappedNote}.`,
+        message: `${channels.length} canais e ${vodItems.length} títulos VOD importados e salvos no banco${cappedNote}.${epgNote}`,
         bootstrap: getBootstrapData(),
       });
     }
@@ -95,8 +113,10 @@ export async function POST(request: NextRequest) {
           ? ` (indexados ${channels.length} canais e ${vodItems.length} VOD de ${totalFound})`
           : "";
 
+      const epgNote = await trySyncEpg(body.epgUrl);
+
       return Response.json({
-        message: `Lista baixada via servidor (sem CORS)! ${channels.length} canais e ${vodItems.length} VOD salvos${cappedNote}.`,
+        message: `Lista baixada via servidor (sem CORS)! ${channels.length} canais e ${vodItems.length} VOD salvos${cappedNote}.${epgNote}`,
         bootstrap: getBootstrapData(),
       });
     }
@@ -136,8 +156,10 @@ export async function POST(request: NextRequest) {
         vodItems: result.vodItems,
       });
 
+      const epgNote = await trySyncEpg(body.epgUrl);
+
       return Response.json({
-        message: `Xtream conectado! ${result.channels.length} canais ao vivo e ${result.vodItems.length} títulos VOD importados (total no servidor: ${result.totals.liveTotal} canais, ${result.totals.movieTotal} filmes, ${result.totals.seriesTotal} séries).`,
+        message: `Xtream conectado! ${result.channels.length} canais ao vivo e ${result.vodItems.length} títulos VOD importados (total no servidor: ${result.totals.liveTotal} canais, ${result.totals.movieTotal} filmes, ${result.totals.seriesTotal} séries).${epgNote}`,
         bootstrap: getBootstrapData(),
       });
     }
