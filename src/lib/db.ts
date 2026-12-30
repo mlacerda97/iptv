@@ -20,8 +20,26 @@ import {
 const DATA_DIR = path.join(process.cwd(), "data");
 const DB_PATH = path.join(DATA_DIR, "lumina.db");
 
+export const DEMO_USER_ID = "user-demo";
+export const DEMO_USER_EMAIL = "demo@lumina.tv";
+
+export interface UserRecord {
+  id: string;
+  email: string;
+  name: string;
+  password_hash: string;
+  created_at: number;
+}
+
 declare global {
   var __luminaDb: DatabaseSync | undefined;
+}
+
+function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  const cols = db
+    .prepare(`PRAGMA table_info(${table})`)
+    .all() as unknown as Array<{ name: string }>;
+  return cols.some((c) => c.name === column);
 }
 
 function initSchema(db: DatabaseSync) {
@@ -30,8 +48,38 @@ function initSchema(db: DatabaseSync) {
     PRAGMA foreign_keys = ON;
     PRAGMA synchronous = NORMAL;
 
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      device_label TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS pairing_requests (
+      code TEXT PRIMARY KEY,
+      device_token TEXT NOT NULL UNIQUE,
+      device_name TEXT NOT NULL,
+      platform TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      user_id TEXT,
+      session_token TEXT,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS playlists (
       id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL DEFAULT '${DEMO_USER_ID}',
       name TEXT NOT NULL,
       type TEXT NOT NULL,
       source_label TEXT NOT NULL,
@@ -106,31 +154,38 @@ function initSchema(db: DatabaseSync) {
       end_ts INTEGER NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS favorites (
-      media_key TEXT PRIMARY KEY,
+    CREATE TABLE IF NOT EXISTS user_favorites (
+      user_id TEXT NOT NULL,
+      media_key TEXT NOT NULL,
       media_type TEXT NOT NULL,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, media_key)
     );
 
-    CREATE TABLE IF NOT EXISTS category_prefs (
-      category TEXT PRIMARY KEY,
+    CREATE TABLE IF NOT EXISTS user_category_prefs (
+      user_id TEXT NOT NULL,
+      category TEXT NOT NULL,
       visible INTEGER NOT NULL DEFAULT 1,
-      pin_protected INTEGER NOT NULL DEFAULT 0
+      pin_protected INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, category)
     );
 
-    CREATE TABLE IF NOT EXISTS watch_history (
-      media_key TEXT PRIMARY KEY,
+    CREATE TABLE IF NOT EXISTS user_watch_history (
+      user_id TEXT NOT NULL,
+      media_key TEXT NOT NULL,
       media_type TEXT NOT NULL,
       title TEXT NOT NULL,
       position_seconds REAL NOT NULL DEFAULT 0,
       duration_seconds REAL NOT NULL DEFAULT 0,
       progress_percent INTEGER NOT NULL DEFAULT 0,
       label TEXT NOT NULL,
-      updated_at INTEGER NOT NULL
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, media_key)
     );
 
     CREATE TABLE IF NOT EXISTS devices (
       id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL DEFAULT '${DEMO_USER_ID}',
       name TEXT NOT NULL,
       platform TEXT NOT NULL,
       model TEXT NOT NULL,
@@ -142,15 +197,59 @@ function initSchema(db: DatabaseSync) {
     );
   `);
 
-  // Migração segura caso o banco da Fase 2 já exista sem a coluna tvg_id
-  const cols = db
-    .prepare("PRAGMA table_info(channels)")
-    .all() as unknown as Array<{ name: string }>;
-  if (!cols.some((c) => c.name === "tvg_id")) {
+  // Migrações seguras de bancos existentes das Fases 2/3
+  if (!hasColumn(db, "channels", "tvg_id")) {
     db.exec("ALTER TABLE channels ADD COLUMN tvg_id TEXT");
+  }
+  if (!hasColumn(db, "playlists", "user_id")) {
+    db.exec(
+      `ALTER TABLE playlists ADD COLUMN user_id TEXT NOT NULL DEFAULT '${DEMO_USER_ID}'`
+    );
+  }
+  if (!hasColumn(db, "devices", "user_id")) {
+    db.exec(
+      `ALTER TABLE devices ADD COLUMN user_id TEXT NOT NULL DEFAULT '${DEMO_USER_ID}'`
+    );
+  }
+
+  // Garante usuário demo padrão
+  db.prepare(`
+    INSERT OR IGNORE INTO users (id, email, name, password_hash, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(DEMO_USER_ID, DEMO_USER_EMAIL, "Conta Demo", "demo-no-password", Date.now());
+
+  // Migra dados antigos (se tabelas da Fase 2/3 existirem) para user_favorites / user_category_prefs / user_watch_history
+  const legacyTables = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+    .all() as unknown as Array<{ name: string }>;
+  const tableSet = new Set(legacyTables.map((t) => t.name));
+
+  if (tableSet.has("favorites")) {
+    db.exec(`
+      INSERT OR IGNORE INTO user_favorites (user_id, media_key, media_type, created_at)
+      SELECT '${DEMO_USER_ID}', media_key, media_type, created_at FROM favorites;
+    `);
+  }
+  if (tableSet.has("category_prefs")) {
+    db.exec(`
+      INSERT OR IGNORE INTO user_category_prefs (user_id, category, visible, pin_protected)
+      SELECT '${DEMO_USER_ID}', category, visible, pin_protected FROM category_prefs;
+    `);
+  }
+  if (tableSet.has("watch_history")) {
+    db.exec(`
+      INSERT OR IGNORE INTO user_watch_history (
+        user_id, media_key, media_type, title, position_seconds, duration_seconds, progress_percent, label, updated_at
+      )
+      SELECT '${DEMO_USER_ID}', media_key, media_type, title, position_seconds, duration_seconds, progress_percent, label, updated_at
+      FROM watch_history;
+    `);
   }
 
   db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_playlists_user ON playlists(user_id);
+    CREATE INDEX IF NOT EXISTS idx_devices_user ON devices(user_id);
     CREATE INDEX IF NOT EXISTS idx_channels_playlist ON channels(playlist_id);
     CREATE INDEX IF NOT EXISTS idx_channels_category ON channels(category);
     CREATE INDEX IF NOT EXISTS idx_channels_name ON channels(name);
@@ -162,25 +261,28 @@ function initSchema(db: DatabaseSync) {
   `);
 }
 
-function seedIfEmpty(db: DatabaseSync) {
-  const row = db
-    .prepare("SELECT COUNT(*) as count FROM playlists")
-    .get() as { count: number };
+export function seedDemoCatalogForUser(db: DatabaseSync, userId: string) {
+  const existing = db
+    .prepare("SELECT COUNT(*) as count FROM playlists WHERE user_id = ?")
+    .get(userId) as { count: number };
 
-  if (row && row.count > 0) return;
+  if (existing && existing.count > 0) return;
 
   const now = Date.now();
+  const suffix = userId === DEMO_USER_ID ? "" : `-${userId.slice(-6)}`;
+  const demoPlaylistId = `pl-demo-open${suffix}`;
 
   const insertPlaylist = db.prepare(`
     INSERT INTO playlists (
-      id, name, type, source_label, source_url, epg_url,
+      id, user_id, name, type, source_label, source_url, epg_url,
       channel_count, vod_count, status, last_synced_at, auto_refresh_hours, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   for (const pl of INITIAL_PLAYLISTS) {
     insertPlaylist.run(
-      pl.id,
+      demoPlaylistId,
+      userId,
       pl.name,
       pl.type,
       pl.sourceLabel,
@@ -202,11 +304,16 @@ function seedIfEmpty(db: DatabaseSync) {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
+  const insertFav = db.prepare(
+    "INSERT OR IGNORE INTO user_favorites (user_id, media_key, media_type, created_at) VALUES (?, ?, ?, ?)"
+  );
+
   INITIAL_CHANNELS.forEach((ch, idx) => {
+    const chId = `${ch.id}${suffix}`;
     insertChannel.run(
-      ch.id,
+      chId,
       ch.tvgId ?? ch.id,
-      ch.playlistId,
+      demoPlaylistId,
       ch.number,
       ch.name,
       ch.shortCode,
@@ -220,6 +327,9 @@ function seedIfEmpty(db: DatabaseSync) {
       JSON.stringify(ch.nextPrograms),
       idx
     );
+    if (ch.isFavorite) {
+      insertFav.run(userId, chId, "live", now);
+    }
   });
 
   const insertVod = db.prepare(`
@@ -231,15 +341,16 @@ function seedIfEmpty(db: DatabaseSync) {
   `);
 
   const insertHistory = db.prepare(`
-    INSERT OR IGNORE INTO watch_history (
-      media_key, media_type, title, position_seconds, duration_seconds, progress_percent, label, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT OR IGNORE INTO user_watch_history (
+      user_id, media_key, media_type, title, position_seconds, duration_seconds, progress_percent, label, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   INITIAL_VOD_ITEMS.forEach((v, idx) => {
+    const vId = `${v.id}${suffix}`;
     insertVod.run(
-      v.id,
-      v.playlistId,
+      vId,
+      demoPlaylistId,
       v.type,
       v.title,
       v.subtitle ?? null,
@@ -265,7 +376,8 @@ function seedIfEmpty(db: DatabaseSync) {
 
     if (v.continueWatchingProgress && v.continueWatchingProgress > 0) {
       insertHistory.run(
-        v.id,
+        userId,
+        vId,
         v.type,
         v.title,
         0,
@@ -277,32 +389,43 @@ function seedIfEmpty(db: DatabaseSync) {
     }
   });
 
-  const insertFav = db.prepare(
-    "INSERT OR IGNORE INTO favorites (media_key, media_type, created_at) VALUES (?, ?, ?)"
-  );
-  for (const ch of INITIAL_CHANNELS) {
-    if (ch.isFavorite) insertFav.run(ch.id, "live", now);
-  }
-  insertFav.run("vod-1", "vod", now);
-  insertFav.run("vod-3", "vod", now);
+  insertFav.run(userId, `vod-1${suffix}`, "vod", now);
+  insertFav.run(userId, `vod-3${suffix}`, "vod", now);
 
   const insertDevice = db.prepare(`
-    INSERT INTO devices (id, name, platform, model, pairing_code, last_active, status, ip_masked, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT OR IGNORE INTO devices (id, user_id, name, platform, model, pairing_code, last_active, status, ip_masked, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  INITIAL_DEVICES.forEach((d, idx) => {
+
+  if (userId === DEMO_USER_ID) {
+    INITIAL_DEVICES.forEach((d, idx) => {
+      insertDevice.run(
+        d.id,
+        userId,
+        d.name,
+        d.platform,
+        d.model,
+        null,
+        d.lastActive,
+        d.status,
+        d.ipMasked,
+        now - idx * 1000
+      );
+    });
+  } else {
     insertDevice.run(
-      d.id,
-      d.name,
-      d.platform,
-      d.model,
+      `dev-web-${now}`,
+      userId,
+      "Sessão Atual",
+      "web",
+      "Navegador Web",
       null,
-      d.lastActive,
-      d.status,
-      d.ipMasked,
-      now - idx * 1000
+      "Ativo agora",
+      "online",
+      "127.0.0.1",
+      now
     );
-  });
+  }
 }
 
 let schemaInitializedForModule = false;
@@ -314,18 +437,192 @@ export function getDb(): DatabaseSync {
     }
     const db = new DatabaseSync(DB_PATH);
     initSchema(db);
-    seedIfEmpty(db);
+    seedDemoCatalogForUser(db, DEMO_USER_ID);
     globalThis.__luminaDb = db;
     schemaInitializedForModule = true;
   } else if (!schemaInitializedForModule) {
     initSchema(globalThis.__luminaDb);
+    seedDemoCatalogForUser(globalThis.__luminaDb, DEMO_USER_ID);
     schemaInitializedForModule = true;
   }
   return globalThis.__luminaDb;
 }
 
+/* ==================== AUTH & PAIRING REPOSITORY ==================== */
+
+export function findUserByEmail(email: string): UserRecord | undefined {
+  const db = getDb();
+  return db
+    .prepare("SELECT * FROM users WHERE LOWER(email) = LOWER(?)")
+    .get(email.trim()) as UserRecord | undefined;
+}
+
+export function getUserById(id: string): UserRecord | undefined {
+  const db = getDb();
+  return db
+    .prepare("SELECT * FROM users WHERE id = ?")
+    .get(id) as UserRecord | undefined;
+}
+
+export function createUser(params: {
+  email: string;
+  name: string;
+  passwordHash: string;
+}): UserRecord {
+  const db = getDb();
+  const user: UserRecord = {
+    id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    email: params.email.trim().toLowerCase(),
+    name: params.name.trim() || "Usuário Lumina",
+    password_hash: params.passwordHash,
+    created_at: Date.now(),
+  };
+
+  db.prepare(`
+    INSERT INTO users (id, email, name, password_hash, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(user.id, user.email, user.name, user.password_hash, user.created_at);
+
+  seedDemoCatalogForUser(db, user.id);
+  return user;
+}
+
+export function createSession(params: {
+  token: string;
+  userId: string;
+  deviceLabel: string;
+  ttlMs: number;
+}) {
+  const db = getDb();
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO sessions (token, user_id, device_label, expires_at, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(params.token, params.userId, params.deviceLabel, now + params.ttlMs, now);
+}
+
+export function getSessionUser(token: string): UserRecord | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT u.* FROM sessions s
+       INNER JOIN users u ON u.id = s.user_id
+       WHERE s.token = ? AND s.expires_at > ?`
+    )
+    .get(token, Date.now()) as UserRecord | undefined;
+  return row ?? null;
+}
+
+export function deleteSession(token: string) {
+  const db = getDb();
+  db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
+}
+
+export function createPairingRequest(params: {
+  code: string;
+  deviceToken: string;
+  deviceName: string;
+  platform: "android_tv" | "android_mobile" | "web";
+}) {
+  const db = getDb();
+  const now = Date.now();
+  const expiresAt = now + 5 * 60 * 1000; // 5 minutos
+
+  db.prepare("DELETE FROM pairing_requests WHERE expires_at < ?").run(now);
+  db.prepare(`
+    INSERT OR REPLACE INTO pairing_requests (
+      code, device_token, device_name, platform, status, expires_at, created_at
+    ) VALUES (?, ?, ?, ?, 'pending', ?, ?)
+  `).run(
+    params.code,
+    params.deviceToken,
+    params.deviceName,
+    params.platform,
+    expiresAt,
+    now
+  );
+
+  return { code: params.code, deviceToken: params.deviceToken, expiresAt };
+}
+
+export function getPairingStatus(code: string, deviceToken: string) {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM pairing_requests WHERE code = ? AND device_token = ?")
+    .get(code.trim().toUpperCase(), deviceToken) as
+    | {
+        code: string;
+        status: "pending" | "paired";
+        session_token: string | null;
+        expires_at: number;
+      }
+    | undefined;
+
+  if (!row) return { status: "not_found" as const };
+  if (row.expires_at < Date.now() && row.status === "pending") {
+    return { status: "expired" as const };
+  }
+  return {
+    status: row.status,
+    sessionToken: row.session_token,
+    expiresAt: row.expires_at,
+  };
+}
+
+export function confirmPairingRequest(params: {
+  code: string;
+  userId: string;
+  deviceName: string;
+  sessionToken: string;
+  ipMasked: string;
+  ttlMs: number;
+}) {
+  const db = getDb();
+  const cleanedCode = params.code.trim().toUpperCase();
+  const now = Date.now();
+
+  const existing = db
+    .prepare("SELECT * FROM pairing_requests WHERE code = ? AND expires_at > ?")
+    .get(cleanedCode, now) as
+    | {
+        code: string;
+        platform: "android_tv" | "android_mobile" | "web";
+        device_name: string;
+      }
+    | undefined;
+
+  // Se veio de uma TV real aguardando polling, cria sessão dedicada e libera o login da TV!
+  if (existing) {
+    createSession({
+      token: params.sessionToken,
+      userId: params.userId,
+      deviceLabel: params.deviceName || existing.device_name,
+      ttlMs: params.ttlMs,
+    });
+
+    db.prepare(`
+      UPDATE pairing_requests
+      SET status = 'paired', user_id = ?, session_token = ?
+      WHERE code = ?
+    `).run(params.userId, params.sessionToken, cleanedCode);
+  }
+
+  // Registra também na lista de dispositivos vinculados da conta
+  return addPairedDevice(
+    params.userId,
+    cleanedCode,
+    params.deviceName || existing?.device_name || "Android TV",
+    params.ipMasked,
+    existing?.platform ?? "android_tv",
+    Boolean(existing)
+  );
+}
+
+/* ==================== CATALOG & USER DATA REPOSITORY ==================== */
+
 export interface StoredPlaylistRow {
   id: string;
+  user_id: string;
   name: string;
   type: "m3u_url" | "m3u_file" | "xtream" | "demo";
   source_label: string;
@@ -343,11 +640,14 @@ export interface StoredPlaylistRow {
   created_at: number;
 }
 
-export function getPlaylistRowById(id: string): StoredPlaylistRow | undefined {
+export function getPlaylistRowById(
+  userId: string,
+  id: string
+): StoredPlaylistRow | undefined {
   const db = getDb();
   return db
-    .prepare("SELECT * FROM playlists WHERE id = ?")
-    .get(id) as StoredPlaylistRow | undefined;
+    .prepare("SELECT * FROM playlists WHERE id = ? AND user_id = ?")
+    .get(id, userId) as StoredPlaylistRow | undefined;
 }
 
 function formatClock(ts: number): string {
@@ -586,33 +886,36 @@ export function saveEpgPrograms(epgSource: string, programs: ParsedEpgProgram[])
   }
 }
 
-export function queryCatalog(params: {
-  type: "live" | "movie" | "series";
-  category?: string;
-  q?: string;
-  favoritesOnly?: boolean;
-  limit?: number;
-  offset?: number;
-}) {
+export function queryCatalog(
+  userId: string,
+  params: {
+    type: "live" | "movie" | "series";
+    category?: string;
+    q?: string;
+    favoritesOnly?: boolean;
+    limit?: number;
+    offset?: number;
+  }
+) {
   const db = getDb();
   const limit = Math.min(2000, Math.max(1, params.limit ?? 150));
   const offset = Math.max(0, params.offset ?? 0);
   const q = params.q?.trim().toLowerCase() ?? "";
 
   const favRows = db
-    .prepare("SELECT media_key, media_type FROM favorites")
-    .all() as unknown as Array<{ media_key: string; media_type: string }>;
+    .prepare("SELECT media_key, media_type FROM user_favorites WHERE user_id = ?")
+    .all(userId) as unknown as Array<{ media_key: string; media_type: string }>;
   const favLive = new Set(favRows.filter((r) => r.media_type === "live").map((r) => r.media_key));
   const favVod = new Set(favRows.filter((r) => r.media_type === "vod").map((r) => r.media_key));
 
   if (params.type === "live") {
     const hiddenRows = db
-      .prepare("SELECT category FROM category_prefs WHERE visible = 0")
-      .all() as unknown as Array<{ category: string }>;
+      .prepare("SELECT category FROM user_category_prefs WHERE user_id = ? AND visible = 0")
+      .all(userId) as unknown as Array<{ category: string }>;
     const hiddenSet = new Set(hiddenRows.map((h) => h.category));
 
-    const where: string[] = [];
-    const args: Array<string | number> = [];
+    const where: string[] = ["p.user_id = ?"];
+    const args: Array<string | number> = [userId];
 
     if (params.category && params.category !== "Todos" && params.category !== "Favoritos") {
       where.push("c.category = ?");
@@ -626,7 +929,10 @@ export function queryCatalog(params: {
       args.push(pattern, pattern, pattern, pattern);
     }
     if (params.favoritesOnly || params.category === "Favoritos") {
-      where.push("EXISTS (SELECT 1 FROM favorites f WHERE f.media_key = c.id AND f.media_type = 'live')");
+      where.push(
+        "EXISTS (SELECT 1 FROM user_favorites f WHERE f.user_id = ? AND f.media_key = c.id AND f.media_type = 'live')"
+      );
+      args.push(userId);
     }
     if (hiddenSet.size > 0) {
       const placeholders = Array.from(hiddenSet).map(() => "?").join(",");
@@ -634,10 +940,14 @@ export function queryCatalog(params: {
       args.push(...Array.from(hiddenSet));
     }
 
-    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const whereSql = `WHERE ${where.join(" AND ")}`;
     const total = (
       db
-        .prepare(`SELECT COUNT(*) as count FROM channels c ${whereSql}`)
+        .prepare(
+          `SELECT COUNT(*) as count FROM channels c
+           INNER JOIN playlists p ON p.id = c.playlist_id
+           ${whereSql}`
+        )
         .get(...args) as { count: number }
     ).count;
 
@@ -659,10 +969,11 @@ export function queryCatalog(params: {
     return { items: mapped, total, limit, offset };
   }
 
-  // VOD (movie | series)
   const historyRows = db
-    .prepare("SELECT media_key, position_seconds, progress_percent, label FROM watch_history")
-    .all() as unknown as Array<{
+    .prepare(
+      "SELECT media_key, position_seconds, progress_percent, label FROM user_watch_history WHERE user_id = ?"
+    )
+    .all(userId) as unknown as Array<{
     media_key: string;
     position_seconds: number;
     progress_percent: number;
@@ -670,8 +981,8 @@ export function queryCatalog(params: {
   }>;
   const historyMap = new Map(historyRows.map((h) => [h.media_key, h]));
 
-  const where: string[] = ["v.type = ?"];
-  const args: Array<string | number> = [params.type];
+  const where: string[] = ["p.user_id = ?", "v.type = ?"];
+  const args: Array<string | number> = [userId, params.type];
 
   if (params.category && params.category !== "Todos") {
     where.push("LOWER(v.genres_json) LIKE ?");
@@ -683,13 +994,20 @@ export function queryCatalog(params: {
     args.push(pattern, pattern, pattern);
   }
   if (params.favoritesOnly) {
-    where.push("EXISTS (SELECT 1 FROM favorites f WHERE f.media_key = v.id AND f.media_type = 'vod')");
+    where.push(
+      "EXISTS (SELECT 1 FROM user_favorites f WHERE f.user_id = ? AND f.media_key = v.id AND f.media_type = 'vod')"
+    );
+    args.push(userId);
   }
 
   const whereSql = `WHERE ${where.join(" AND ")}`;
   const total = (
     db
-      .prepare(`SELECT COUNT(*) as count FROM vod_items v ${whereSql}`)
+      .prepare(
+        `SELECT COUNT(*) as count FROM vod_items v
+         INNER JOIN playlists p ON p.id = v.playlist_id
+         ${whereSql}`
+      )
       .get(...args) as { count: number }
   ).count;
 
@@ -712,12 +1030,13 @@ export function queryCatalog(params: {
   };
 }
 
-export function getBootstrapData() {
+export function getBootstrapData(userId: string = DEMO_USER_ID) {
   const db = getDb();
+  const user = getUserById(userId);
 
   const playlistRows = db
-    .prepare("SELECT * FROM playlists ORDER BY created_at DESC")
-    .all() as unknown as StoredPlaylistRow[];
+    .prepare("SELECT * FROM playlists WHERE user_id = ? ORDER BY created_at DESC")
+    .all(userId) as unknown as StoredPlaylistRow[];
 
   const playlists: PlaylistSource[] = playlistRows.map((p) => ({
     id: p.id,
@@ -734,8 +1053,8 @@ export function getBootstrapData() {
   }));
 
   const favRows = db
-    .prepare("SELECT media_key, media_type FROM favorites")
-    .all() as unknown as Array<{ media_key: string; media_type: string }>;
+    .prepare("SELECT media_key, media_type FROM user_favorites WHERE user_id = ?")
+    .all(userId) as unknown as Array<{ media_key: string; media_type: string }>;
 
   const favoriteChannelIds = favRows
     .filter((r) => r.media_type === "live")
@@ -746,8 +1065,8 @@ export function getBootstrapData() {
     .map((r) => r.media_key);
 
   const historyRows = db
-    .prepare("SELECT * FROM watch_history ORDER BY updated_at DESC")
-    .all() as unknown as Array<{
+    .prepare("SELECT * FROM user_watch_history WHERE user_id = ? ORDER BY updated_at DESC")
+    .all(userId) as unknown as Array<{
     media_key: string;
     position_seconds: number;
     duration_seconds: number;
@@ -758,26 +1077,44 @@ export function getBootstrapData() {
   const historyMap = new Map(historyRows.map((h) => [h.media_key, h]));
 
   const totalChannels = (
-    db.prepare("SELECT COUNT(*) as count FROM channels").get() as { count: number }
+    db
+      .prepare(
+        `SELECT COUNT(*) as count FROM channels c
+         INNER JOIN playlists p ON p.id = c.playlist_id
+         WHERE p.user_id = ?`
+      )
+      .get(userId) as { count: number }
   ).count;
+
   const totalVod = (
-    db.prepare("SELECT COUNT(*) as count FROM vod_items").get() as { count: number }
+    db
+      .prepare(
+        `SELECT COUNT(*) as count FROM vod_items v
+         INNER JOIN playlists p ON p.id = v.playlist_id
+         WHERE p.user_id = ?`
+      )
+      .get(userId) as { count: number }
   ).count;
 
   const categorySummary = db
-    .prepare("SELECT category as name, COUNT(*) as count FROM channels GROUP BY category ORDER BY count DESC")
-    .all() as unknown as Array<{ name: string; count: number }>;
+    .prepare(
+      `SELECT c.category as name, COUNT(*) as count FROM channels c
+       INNER JOIN playlists p ON p.id = c.playlist_id
+       WHERE p.user_id = ?
+       GROUP BY c.category
+       ORDER BY count DESC`
+    )
+    .all(userId) as unknown as Array<{ name: string; count: number }>;
 
-  // Janela inicial rápida (até 400 canais e 200 VOD) para abertura em < 100ms mesmo com 25.000 itens no banco;
-  // filtros/buscas e "carregar mais" consultam /api/catalog diretamente no SQLite.
   const channelRows = db
     .prepare(
       `SELECT c.* FROM channels c
        INNER JOIN playlists p ON p.id = c.playlist_id
+       WHERE p.user_id = ?
        ORDER BY p.created_at DESC, c.sort_order ASC
        LIMIT 400`
     )
-    .all() as unknown as ChannelDbRow[];
+    .all(userId) as unknown as ChannelDbRow[];
 
   const channels = enrichChannelsWithEpg(
     db,
@@ -788,16 +1125,17 @@ export function getBootstrapData() {
     .prepare(
       `SELECT v.* FROM vod_items v
        INNER JOIN playlists p ON p.id = v.playlist_id
+       WHERE p.user_id = ?
        ORDER BY v.featured DESC, p.created_at DESC, v.sort_order ASC
        LIMIT 200`
     )
-    .all() as unknown as VodDbRow[];
+    .all(userId) as unknown as VodDbRow[];
 
   const vodItems = vodRows.map((v) => mapVodRow(v, historyMap));
 
   const prefRows = db
-    .prepare("SELECT category, visible, pin_protected FROM category_prefs")
-    .all() as unknown as Array<{
+    .prepare("SELECT category, visible, pin_protected FROM user_category_prefs WHERE user_id = ?")
+    .all(userId) as unknown as Array<{
     category: string;
     visible: number;
     pin_protected: number;
@@ -811,8 +1149,8 @@ export function getBootstrapData() {
     .map((p) => p.category);
 
   const deviceRows = db
-    .prepare("SELECT * FROM devices ORDER BY created_at DESC")
-    .all() as unknown as Array<{
+    .prepare("SELECT * FROM devices WHERE user_id = ? ORDER BY created_at DESC")
+    .all(userId) as unknown as Array<{
     id: string;
     name: string;
     platform: "android_tv" | "android_mobile" | "web";
@@ -833,6 +1171,9 @@ export function getBootstrapData() {
   }));
 
   return {
+    user: user
+      ? { id: user.id, name: user.name, email: user.email, isDemo: user.id === DEMO_USER_ID }
+      : null,
     playlists,
     channels,
     vodItems,
@@ -852,6 +1193,7 @@ export function getBootstrapData() {
 
 export function saveImportedPlaylist(params: {
   id: string;
+  userId: string;
   name: string;
   type: "m3u_url" | "m3u_file" | "xtream";
   sourceLabel: string;
@@ -875,11 +1217,12 @@ export function saveImportedPlaylist(params: {
   try {
     db.prepare(`
       INSERT OR REPLACE INTO playlists (
-        id, name, type, source_label, source_url, xtream_host, xtream_user, xtream_pass_enc,
+        id, user_id, name, type, source_label, source_url, xtream_host, xtream_user, xtream_pass_enc,
         epg_url, channel_count, vod_count, status, last_synced_at, auto_refresh_hours, account_info, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 12, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 12, ?, ?)
     `).run(
       params.id,
+      params.userId,
       params.name,
       params.type,
       params.sourceLabel,
@@ -968,34 +1311,47 @@ export function saveImportedPlaylist(params: {
   }
 }
 
-export function deletePlaylistById(playlistId: string) {
+export function deletePlaylistById(userId: string, playlistId: string) {
   const db = getDb();
-  db.prepare("DELETE FROM playlists WHERE id = ?").run(playlistId);
+  db.prepare("DELETE FROM playlists WHERE id = ? AND user_id = ?").run(
+    playlistId,
+    userId
+  );
 }
 
-export function toggleFavorite(mediaKey: string, mediaType: "live" | "vod") {
+export function toggleFavorite(
+  userId: string,
+  mediaKey: string,
+  mediaType: "live" | "vod"
+) {
   const db = getDb();
   const exists = db
-    .prepare("SELECT 1 FROM favorites WHERE media_key = ?")
-    .get(mediaKey);
+    .prepare("SELECT 1 FROM user_favorites WHERE user_id = ? AND media_key = ?")
+    .get(userId, mediaKey);
   if (exists) {
-    db.prepare("DELETE FROM favorites WHERE media_key = ?").run(mediaKey);
+    db.prepare("DELETE FROM user_favorites WHERE user_id = ? AND media_key = ?").run(
+      userId,
+      mediaKey
+    );
     return false;
   }
   db.prepare(
-    "INSERT INTO favorites (media_key, media_type, created_at) VALUES (?, ?, ?)"
-  ).run(mediaKey, mediaType, Date.now());
+    "INSERT INTO user_favorites (user_id, media_key, media_type, created_at) VALUES (?, ?, ?, ?)"
+  ).run(userId, mediaKey, mediaType, Date.now());
   return true;
 }
 
 export function updateCategoryPref(
+  userId: string,
   category: string,
   field: "visible" | "pin_protected"
 ) {
   const db = getDb();
   const existing = db
-    .prepare("SELECT visible, pin_protected FROM category_prefs WHERE category = ?")
-    .get(category) as { visible: number; pin_protected: number } | undefined;
+    .prepare(
+      "SELECT visible, pin_protected FROM user_category_prefs WHERE user_id = ? AND category = ?"
+    )
+    .get(userId, category) as { visible: number; pin_protected: number } | undefined;
 
   const visible = existing ? existing.visible : 1;
   const pinProtected = existing ? existing.pin_protected : 0;
@@ -1005,23 +1361,26 @@ export function updateCategoryPref(
     field === "pin_protected" ? (pinProtected === 1 ? 0 : 1) : pinProtected;
 
   db.prepare(`
-    INSERT INTO category_prefs (category, visible, pin_protected)
-    VALUES (?, ?, ?)
-    ON CONFLICT(category) DO UPDATE SET
+    INSERT INTO user_category_prefs (user_id, category, visible, pin_protected)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(user_id, category) DO UPDATE SET
       visible = excluded.visible,
       pin_protected = excluded.pin_protected
-  `).run(category, nextVisible, nextPin);
+  `).run(userId, category, nextVisible, nextPin);
 
   return { visible: nextVisible === 1, pinProtected: nextPin === 1 };
 }
 
-export function upsertWatchHistory(params: {
-  mediaKey: string;
-  mediaType: "movie" | "series";
-  title: string;
-  positionSeconds: number;
-  durationSeconds: number;
-}) {
+export function upsertWatchHistory(
+  userId: string,
+  params: {
+    mediaKey: string;
+    mediaType: "movie" | "series";
+    title: string;
+    positionSeconds: number;
+    durationSeconds: number;
+  }
+) {
   const db = getDb();
   const progress =
     params.durationSeconds > 0
@@ -1041,16 +1400,17 @@ export function upsertWatchHistory(params: {
   const label = progress >= 95 ? "Concluído" : `Restam ${remainingMin} min`;
 
   db.prepare(`
-    INSERT INTO watch_history (
-      media_key, media_type, title, position_seconds, duration_seconds, progress_percent, label, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(media_key) DO UPDATE SET
+    INSERT INTO user_watch_history (
+      user_id, media_key, media_type, title, position_seconds, duration_seconds, progress_percent, label, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, media_key) DO UPDATE SET
       position_seconds = excluded.position_seconds,
       duration_seconds = excluded.duration_seconds,
       progress_percent = excluded.progress_percent,
       label = excluded.label,
       updated_at = excluded.updated_at
   `).run(
+    userId,
     params.mediaKey,
     params.mediaType,
     params.title,
@@ -1062,23 +1422,33 @@ export function upsertWatchHistory(params: {
   );
 }
 
-export function addPairedDevice(code: string, deviceName: string, ipMasked: string) {
+export function addPairedDevice(
+  userId: string,
+  code: string,
+  deviceName: string,
+  ipMasked: string,
+  platform: "android_tv" | "android_mobile" | "web" = "android_tv",
+  realPairing = false
+) {
   const db = getDb();
   const device: PairedDevice = {
     id: `dev-${Date.now()}`,
     name: deviceName,
-    platform: "android_tv",
-    model: `Android TV · Pareado via ${code}`,
+    platform,
+    model: realPairing
+      ? `Sessão vinculada ao vivo · ${code}`
+      : `Android TV · Pareado via ${code}`,
     lastActive: "Conectado agora",
     status: "online",
     ipMasked,
   };
 
   db.prepare(`
-    INSERT INTO devices (id, name, platform, model, pairing_code, last_active, status, ip_masked, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO devices (id, user_id, name, platform, model, pairing_code, last_active, status, ip_masked, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     device.id,
+    userId,
     device.name,
     device.platform,
     device.model,
@@ -1092,7 +1462,10 @@ export function addPairedDevice(code: string, deviceName: string, ipMasked: stri
   return device;
 }
 
-export function revokeDeviceById(deviceId: string) {
+export function revokeDeviceById(userId: string, deviceId: string) {
   const db = getDb();
-  db.prepare("DELETE FROM devices WHERE id = ?").run(deviceId);
+  db.prepare("DELETE FROM devices WHERE id = ? AND user_id = ?").run(
+    deviceId,
+    userId
+  );
 }

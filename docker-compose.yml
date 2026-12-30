@@ -1,0 +1,19 @@
+services:
+  lumina-tv:
+    build: .
+    container_name: lumina-tv
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      # Gere uma chave forte com: openssl rand -hex 32
+      LUMINA_SECRET_KEY: ${LUMINA_SECRET_KEY:-troque-esta-chave-em-producao}
+      # Defina como 1 apenas se acessar sem HTTPS em rede local via Docker
+      LUMINA_ALLOW_HTTP_COOKIE: ${LUMINA_ALLOW_HTTP_COOKIE:-0}
+    volumes:
+      - lumina_data:/app/data
+
+volumes:
+  lumina_data:

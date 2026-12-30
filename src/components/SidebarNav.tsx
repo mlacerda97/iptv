@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Clapperboard, Film, Home, ListVideo, Radio, Search, Tv } from "lucide-react";
+import { Clapperboard, Film, Home, ListVideo, LogOut, Radio, Search, Tv } from "lucide-react";
 
 export type NavSection = "home" | "live" | "movies" | "series" | "search" | "admin";
 
@@ -10,6 +10,8 @@ interface SidebarNavProps {
   onChangeSection: (section: NavSection) => void;
   tvMode: boolean;
   onToggleTvMode: () => void;
+  userName?: string;
+  onLogout?: () => void;
 }
 
 const MAIN_ITEMS: Array<{
@@ -32,6 +34,8 @@ export function SidebarNav({
   onChangeSection,
   tvMode,
   onToggleTvMode,
+  userName,
+  onLogout,
 }: SidebarNavProps) {
   const [scrolled, setScrolled] = useState(false);
 
@@ -106,6 +110,16 @@ export function SidebarNav({
             <ListVideo className="h-5 w-5" />
             <span className="max-lg:sr-only">Minhas listas</span>
           </button>
+          {onLogout && (
+            <button
+              onClick={onLogout}
+              title={userName ? `Sair de ${userName}` : "Sair da conta"}
+              aria-label="Sair da conta"
+              className={iconButton(false)}
+            >
+              <LogOut className="h-5 w-5" />
+            </button>
+          )}
         </div>
       </header>
 

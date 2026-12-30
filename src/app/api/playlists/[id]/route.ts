@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { getRequestUser } from "@/lib/auth";
 import { decryptSecret } from "@/lib/crypto";
 import {
   deletePlaylistById,
@@ -13,13 +14,16 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
+    const user = getRequestUser(request);
+    if (!user) return Response.json({ error: "Não autenticado." }, { status: 401 });
+
     const { id } = await context.params;
-    deletePlaylistById(id);
-    return Response.json({ bootstrap: getBootstrapData() });
+    deletePlaylistById(user.id, id);
+    return Response.json({ bootstrap: getBootstrapData(user.id) });
   } catch (err) {
     console.error("[DELETE /api/playlists/[id]]", err);
     return Response.json({ error: "Erro ao remover lista." }, { status: 500 });
@@ -27,12 +31,15 @@ export async function DELETE(
 }
 
 export async function POST(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
+    const user = getRequestUser(request);
+    if (!user) return Response.json({ error: "Não autenticado." }, { status: 401 });
+
     const { id } = await context.params;
-    const row = getPlaylistRowById(id);
+    const row = getPlaylistRowById(user.id, id);
     if (!row) {
       return Response.json({ error: "Lista não encontrada." }, { status: 404 });
     }
@@ -42,6 +49,7 @@ export async function POST(
       const { channels, vodItems } = parseM3UIntoMedia(content, row.id);
       saveImportedPlaylist({
         id: row.id,
+        userId: user.id,
         name: row.name,
         type: "m3u_url",
         sourceLabel: row.source_label,
@@ -53,7 +61,7 @@ export async function POST(
 
       return Response.json({
         message: `Lista "${row.name}" atualizada (${channels.length} canais, ${vodItems.length} VOD).`,
-        bootstrap: getBootstrapData(),
+        bootstrap: getBootstrapData(user.id),
       });
     }
 
@@ -73,6 +81,7 @@ export async function POST(
 
       saveImportedPlaylist({
         id: row.id,
+        userId: user.id,
         name: row.name,
         type: "xtream",
         sourceLabel: row.source_label,
@@ -87,7 +96,7 @@ export async function POST(
 
       return Response.json({
         message: `Xtream "${row.name}" ressincronizado (${result.channels.length} canais, ${result.vodItems.length} VOD).`,
-        bootstrap: getBootstrapData(),
+        bootstrap: getBootstrapData(user.id),
       });
     }
 

@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { getRequestUser } from "@/lib/auth";
 import { getBootstrapData, saveEpgPrograms } from "@/lib/db";
 import {
   buildSampleXmltvForNow,
@@ -11,6 +12,9 @@ export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
+    const user = getRequestUser(request);
+    if (!user) return Response.json({ error: "Não autenticado." }, { status: 401 });
+
     const body = (await request.json()) as {
       mode?: "url" | "xml" | "demo";
       epgUrl?: string;
@@ -26,7 +30,7 @@ export async function POST(request: NextRequest) {
       return Response.json({
         message: `Guia XMLTV de demonstração sincronizado! ${parsed.programs.length} programas ativos gravados no SQLite.`,
         programsIndexed: parsed.programs.length,
-        bootstrap: getBootstrapData(),
+        bootstrap: getBootstrapData(user.id),
       });
     }
 
@@ -52,7 +56,7 @@ export async function POST(request: NextRequest) {
       return Response.json({
         message: `XMLTV importado! ${parsed.programs.length} programas ativos indexados (de ${parsed.totalScanned} lidos).`,
         programsIndexed: parsed.programs.length,
-        bootstrap: getBootstrapData(),
+        bootstrap: getBootstrapData(user.id),
       });
     }
 
@@ -78,7 +82,7 @@ export async function POST(request: NextRequest) {
       return Response.json({
         message: `EPG sincronizado! ${parsed.programs.length} programas ativos indexados (de ${parsed.totalScanned} no arquivo).`,
         programsIndexed: parsed.programs.length,
-        bootstrap: getBootstrapData(),
+        bootstrap: getBootstrapData(user.id),
       });
     }
 

@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { getRequestUser } from "@/lib/auth";
 import { queryCatalog } from "@/lib/db";
 
 export const runtime = "nodejs";
@@ -6,6 +7,9 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
+    const user = getRequestUser(request);
+    if (!user) return Response.json({ error: "Não autenticado." }, { status: 401 });
+
     const sp = request.nextUrl.searchParams;
     const rawType = sp.get("type") || "live";
     const type: "live" | "movie" | "series" =
@@ -17,7 +21,7 @@ export async function GET(request: NextRequest) {
     const limit = Number(sp.get("limit") || 150);
     const offset = Number(sp.get("offset") || 0);
 
-    const result = queryCatalog({
+    const result = queryCatalog(user.id, {
       type,
       category,
       q,

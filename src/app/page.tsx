@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Loader2 } from "lucide-react";
 import {
   INITIAL_CHANNELS,
   INITIAL_DEVICES,
@@ -27,8 +28,11 @@ import {
   ImportRequestPayload,
 } from "@/components/AdminPanelView";
 import { VideoPlayerModal } from "@/components/VideoPlayerModal";
+import { AuthScreen } from "@/components/AuthScreen";
 
 interface BootstrapResponse {
+  authenticated?: boolean;
+  user?: { id: string; name: string; email: string; isDemo: boolean } | null;
   playlists: PlaylistSource[];
   channels: LiveChannel[];
   vodItems: VodItem[];
@@ -46,6 +50,15 @@ interface BootstrapResponse {
 }
 
 export default function LuminaTvApp() {
+  const [authState, setAuthState] = useState<"loading" | "guest" | "authenticated">(
+    "loading"
+  );
+  const [currentUser, setCurrentUser] = useState<{
+    id: string;
+    name: string;
+    email: string;
+    isDemo: boolean;
+  } | null>(null);
   const [section, setSection] = useState<NavSection>("home");
   const [tvMode, setTvMode] = useState(false);
 
@@ -73,6 +86,7 @@ export default function LuminaTvApp() {
   const [activePlayback, setActivePlayback] = useState<ActivePlayback | null>(null);
 
   const applyBootstrap = useCallback((data: BootstrapResponse) => {
+    if (data.user) setCurrentUser(data.user);
     setPlaylists(data.playlists);
     setChannels(data.channels);
     setVodItems(data.vodItems);
@@ -83,15 +97,33 @@ export default function LuminaTvApp() {
     setDevices(data.devices);
     if (data.totals) setTotals(data.totals);
     if (data.categorySummary) setCategorySummary(data.categorySummary);
+    setAuthState("authenticated");
   }, []);
 
-  // Hidrata todo o estado salvo no banco SQLite ao abrir o app
+  // Verifica sessão atual e hidrata os dados do usuário no SQLite
   useEffect(() => {
     fetch("/api/bootstrap", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data: BootstrapResponse) => applyBootstrap(data))
-      .catch(() => {});
+      .then((data: BootstrapResponse) => {
+        if (data.authenticated === false) {
+          setAuthState("guest");
+          return;
+        }
+        applyBootstrap(data);
+      })
+      .catch(() => {
+        setAuthState("guest");
+      });
   }, [applyBootstrap]);
+
+  const handleLogout = async () => {
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    setCurrentUser(null);
+    setActivePlayback(null);
+    setSelectedVodDetail(null);
+    setSection("home");
+    setAuthState("guest");
+  };
 
   useEffect(() => {
     // Ativa automaticamente o Modo TV quando rodando no Chromecast com Google TV / Android TV
@@ -383,6 +415,26 @@ export default function LuminaTvApp() {
 
   const fullBleed = section === "home" || section === "movies" || section === "series";
 
+  if (authState === "loading") {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-canvas">
+        <div className="flex items-center text-3xl font-black tracking-[-0.04em] text-white">
+          lumina<span className="ml-0.5 h-2.5 w-2.5 rounded-full bg-lamp" />
+        </div>
+        <Loader2 className="h-6 w-6 animate-spin text-muted" />
+      </div>
+    );
+  }
+
+  if (authState === "guest") {
+    return (
+      <AuthScreen
+        defaultTvMode={tvMode}
+        onAuthenticated={(data) => applyBootstrap(data as BootstrapResponse)}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen">
       <SidebarNav
@@ -390,6 +442,8 @@ export default function LuminaTvApp() {
         onChangeSection={changeSection}
         tvMode={tvMode}
         onToggleTvMode={() => setTvMode((t) => !t)}
+        userName={currentUser?.name}
+        onLogout={() => void handleLogout()}
       />
 
       <div className="pb-[calc(3.75rem+env(safe-area-inset-bottom))] md:pb-0">

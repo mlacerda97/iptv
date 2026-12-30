@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { getRequestUser } from "@/lib/auth";
 import { decryptSecret } from "@/lib/crypto";
 import { getPlaylistRowById } from "@/lib/db";
 import { fetchXtreamSeriesEpisodes } from "@/lib/xtreamClient";
@@ -8,6 +9,9 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
+    const user = getRequestUser(request);
+    if (!user) return Response.json({ error: "Não autenticado." }, { status: 401 });
+
     const playlistId = request.nextUrl.searchParams.get("playlistId");
     const seriesId = request.nextUrl.searchParams.get("seriesId");
 
@@ -18,7 +22,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const row = getPlaylistRowById(playlistId);
+    const row = getPlaylistRowById(user.id, playlistId);
     if (
       !row ||
       row.type !== "xtream" ||

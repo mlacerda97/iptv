@@ -5,6 +5,7 @@ Protótipo funcional de player IPTV & Streaming inspirado em **Apple TV+** e **N
 ## Documentação
 - Arquitetura, banco de dados e fluxos: [`docs/ARQUITETURA.md`](./docs/ARQUITETURA.md)
 - Guia do APK Android (Celular + Chromecast Google TV): [`docs/ANDROID_APK.md`](./docs/ANDROID_APK.md)
+- Guia de Deploy na Nuvem (Railway, Render, VPS Docker): [`docs/DEPLOY.md`](./docs/DEPLOY.md)
 
 ## O que já funciona
 - **Início Cinematográfico (Apple TV+ / Netflix):** Destaque em tela cheia com troca automática, letreiro próprio por título, *Continuar assistindo* com barra de progresso, *Ao vivo agora*, ranking dos mais bem avaliados, *Minha lista* e trilhos de Filmes e Séries.

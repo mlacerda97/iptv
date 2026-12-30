@@ -1,6 +1,11 @@
 import { NextRequest } from "next/server";
 import {
-  addPairedDevice,
+  generateSessionToken,
+  getRequestUser,
+  SESSION_TTL_MS,
+} from "@/lib/auth";
+import {
+  confirmPairingRequest,
   getBootstrapData,
   revokeDeviceById,
 } from "@/lib/db";
@@ -10,6 +15,9 @@ export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
+    const user = getRequestUser(request);
+    if (!user) return Response.json({ error: "Não autenticado." }, { status: 401 });
+
     const body = (await request.json()) as {
       code?: string;
       deviceName?: string;
@@ -24,13 +32,17 @@ export async function POST(request: NextRequest) {
 
     const forwarded = request.headers.get("x-forwarded-for");
     const ipMasked = forwarded?.split(",")[0]?.trim() || "192.168.0.x";
-    const device = addPairedDevice(
-      code,
-      body.deviceName?.trim() || "Nova Android TV",
-      ipMasked
-    );
 
-    return Response.json({ device, bootstrap: getBootstrapData() });
+    const device = confirmPairingRequest({
+      code,
+      userId: user.id,
+      deviceName: body.deviceName?.trim() || "Nova Android TV",
+      sessionToken: generateSessionToken(),
+      ipMasked,
+      ttlMs: SESSION_TTL_MS,
+    });
+
+    return Response.json({ device, bootstrap: getBootstrapData(user.id) });
   } catch (err) {
     console.error("[POST /api/devices]", err);
     return Response.json(
@@ -42,6 +54,9 @@ export async function POST(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
+    const user = getRequestUser(request);
+    if (!user) return Response.json({ error: "Não autenticado." }, { status: 401 });
+
     const id = request.nextUrl.searchParams.get("id");
     if (!id) {
       return Response.json(
@@ -49,8 +64,8 @@ export async function DELETE(request: NextRequest) {
         { status: 400 }
       );
     }
-    revokeDeviceById(id);
-    return Response.json({ bootstrap: getBootstrapData() });
+    revokeDeviceById(user.id, id);
+    return Response.json({ bootstrap: getBootstrapData(user.id) });
   } catch (err) {
     console.error("[DELETE /api/devices]", err);
     return Response.json(

@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { getRequestUser } from "@/lib/auth";
 import { encryptSecret } from "@/lib/crypto";
 import { getBootstrapData, saveEpgPrograms, saveImportedPlaylist } from "@/lib/db";
 import { fetchAndParseXmltvUrl } from "@/lib/epgParser";
@@ -25,6 +26,11 @@ async function trySyncEpg(epgUrl?: string): Promise<string> {
 
 export async function POST(request: NextRequest) {
   try {
+    const user = getRequestUser(request);
+    if (!user) {
+      return Response.json({ error: "Faça login para importar listas." }, { status: 401 });
+    }
+
     const body = (await request.json()) as {
       mode?: "m3u_text" | "m3u_url" | "xtream";
       name?: string;
@@ -58,6 +64,7 @@ export async function POST(request: NextRequest) {
 
       saveImportedPlaylist({
         id: playlistId,
+        userId: user.id,
         name: body.name?.trim() || `Lista M3U (${channels.length} canais)`,
         type: "m3u_file",
         sourceLabel: "upload://lista-importada.m3u",
@@ -75,7 +82,7 @@ export async function POST(request: NextRequest) {
 
       return Response.json({
         message: `${channels.length} canais e ${vodItems.length} títulos VOD importados e salvos no banco${cappedNote}.${epgNote}`,
-        bootstrap: getBootstrapData(),
+        bootstrap: getBootstrapData(user.id),
       });
     }
 
@@ -99,6 +106,7 @@ export async function POST(request: NextRequest) {
 
       saveImportedPlaylist({
         id: playlistId,
+        userId: user.id,
         name: body.name?.trim() || "Lista M3U Remota",
         type: "m3u_url",
         sourceLabel: url,
@@ -117,7 +125,7 @@ export async function POST(request: NextRequest) {
 
       return Response.json({
         message: `Lista baixada via servidor (sem CORS)! ${channels.length} canais e ${vodItems.length} VOD salvos${cappedNote}.${epgNote}`,
-        bootstrap: getBootstrapData(),
+        bootstrap: getBootstrapData(user.id),
       });
     }
 
@@ -142,6 +150,7 @@ export async function POST(request: NextRequest) {
 
       saveImportedPlaylist({
         id: playlistId,
+        userId: user.id,
         name:
           body.name?.trim() ||
           `Xtream · ${result.host.replace(/^https?:\/\//, "")}`,
@@ -160,7 +169,7 @@ export async function POST(request: NextRequest) {
 
       return Response.json({
         message: `Xtream conectado! ${result.channels.length} canais ao vivo e ${result.vodItems.length} títulos VOD importados (total no servidor: ${result.totals.liveTotal} canais, ${result.totals.movieTotal} filmes, ${result.totals.seriesTotal} séries).${epgNote}`,
-        bootstrap: getBootstrapData(),
+        bootstrap: getBootstrapData(user.id),
       });
     }
 

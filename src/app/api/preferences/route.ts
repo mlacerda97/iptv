@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { getRequestUser } from "@/lib/auth";
 import {
   toggleFavorite,
   updateCategoryPref,
@@ -10,6 +11,9 @@ export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
+    const user = getRequestUser(request);
+    if (!user) return Response.json({ error: "Não autenticado." }, { status: 401 });
+
     const body = (await request.json()) as {
       action?: "favorite" | "category" | "history";
       mediaKey?: string;
@@ -23,6 +27,7 @@ export async function POST(request: NextRequest) {
 
     if (body.action === "favorite" && body.mediaKey && body.mediaType) {
       const saved = toggleFavorite(
+        user.id,
         body.mediaKey,
         body.mediaType === "live" ? "live" : "vod"
       );
@@ -30,7 +35,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.action === "category" && body.category && body.field) {
-      const pref = updateCategoryPref(body.category, body.field);
+      const pref = updateCategoryPref(user.id, body.category, body.field);
       return Response.json({ pref });
     }
 
@@ -41,7 +46,7 @@ export async function POST(request: NextRequest) {
       typeof body.positionSeconds === "number" &&
       typeof body.durationSeconds === "number"
     ) {
-      upsertWatchHistory({
+      upsertWatchHistory(user.id, {
         mediaKey: body.mediaKey,
         mediaType: body.mediaType === "series" ? "series" : "movie",
         title: body.title,
