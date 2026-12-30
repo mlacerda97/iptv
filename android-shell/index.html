@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0a0b" />
+  <title>Lumina TV</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --canvas: #0a0a0b;
+      --surface: #161618;
+      --raised: #222225;
+      --line: #2e2e32;
+      --ink: #f6f5f3;
+      --soft: #c9c8c5;
+      --muted: #9b9a97;
+      --lamp: #ffb52e;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background: var(--canvas);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .card {
+      width: min(460px, 100%);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      padding: 32px 28px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      font-size: 30px;
+      font-weight: 900;
+      letter-spacing: -0.04em;
+      margin: 0 0 8px;
+    }
+
+    .dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 99px;
+      background: var(--lamp);
+      margin-left: 3px;
+    }
+
+    .subtitle {
+      margin: 0 0 24px;
+      color: var(--soft);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--soft);
+      margin-bottom: 8px;
+    }
+
+    input {
+      width: 100%;
+      height: 48px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: var(--canvas);
+      color: var(--ink);
+      font-size: 16px;
+      padding: 0 14px;
+      outline: none;
+    }
+
+    input:focus {
+      border-color: var(--ink);
+      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.25);
+    }
+
+    .actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 16px;
+      flex-wrap: wrap;
+    }
+
+    button {
+      height: 48px;
+      border: 0;
+      border-radius: 10px;
+      font-size: 15px;
+      font-weight: 700;
+      padding: 0 20px;
+      cursor: pointer;
+    }
+
+    button:focus-visible {
+      outline: 3px solid var(--ink);
+      outline-offset: 3px;
+    }
+
+    .btn-primary {
+      flex: 1;
+      background: #ffffff;
+      color: #000000;
+    }
+
+    .btn-secondary {
+      background: var(--raised);
+      color: var(--ink);
+    }
+
+    .status {
+      margin-top: 16px;
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--muted);
+      min-height: 20px;
+    }
+
+    .status.err {
+      color: #fca5a5;
+    }
+
+    .status.ok {
+      color: #6ee7b7;
+    }
+
+    .hint {
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid var(--line);
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1 class="brand">lumina<span class="dot"></span></h1>
+    <p class="subtitle">
+      Conecte o aplicativo ao seu servidor Lumina TV (rede local ou nuvem) para carregar suas listas, canais ao vivo, filmes e séries.
+    </p>
+
+    <form id="connect-form">
+      <label for="server-url">Endereço do servidor Lumina TV</label>
+      <input
+        id="server-url"
+        type="url"
+        autocomplete="url"
+        placeholder="http://192.168.0.10:3000"
+        required
+      />
+      <div class="actions">
+        <button id="connect-btn" type="submit" class="btn-primary">
+          Conectar
+        </button>
+        <button id="retry-btn" type="button" class="btn-secondary">
+          Testar
+        </button>
+      </div>
+    </form>
+
+    <div id="status" class="status" role="status"></div>
+
+    <div class="hint">
+      Dica para Chromecast / Android TV: use as setas do controle remoto e OK.
+      Para alterar o servidor depois, limpe os dados do app ou edite a URL acima.
+    </div>
+  </main>
+
+  <script>
+    const STORAGE_KEY = "lumina_server_url";
+    const DEFAULT_URL = "http://192.168.0.10:3000";
+
+    const input = document.getElementById("server-url");
+    const statusEl = document.getElementById("status");
+    const form = document.getElementById("connect-form");
+    const retryBtn = document.getElementById("retry-btn");
+
+    const saved = localStorage.getItem(STORAGE_KEY) || DEFAULT_URL;
+    input.value = saved;
+
+    function normalizeUrl(raw) {
+      const trimmed = raw.trim().replace(/\/+$/, "");
+      if (!/^https?:\/\//i.test(trimmed)) return "http://" + trimmed;
+      return trimmed;
+    }
+
+    async function connectToServer(rawUrl, autoMode) {
+      const url = normalizeUrl(rawUrl);
+      input.value = url;
+      statusEl.className = "status";
+      statusEl.textContent = "Conectando em " + url + "...";
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+
+      try {
+        const res = await fetch(url + "/api/bootstrap", {
+          method: "GET",
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        clearTimeout(timer);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+
+        localStorage.setItem(STORAGE_KEY, url);
+        statusEl.className = "status ok";
+        statusEl.textContent = "Conectado! Abrindo Lumina TV...";
+        window.location.replace(url);
+      } catch (err) {
+        clearTimeout(timer);
+        statusEl.className = "status err";
+        statusEl.textContent = autoMode
+          ? "Não foi possível alcançar " + url + ". Verifique se o servidor está rodando na mesma rede Wi-Fi (e porta 3000 liberada no firewall) ou informe outra URL."
+          : "Falha ao conectar em " + url + ". Confirme se o servidor está ativo e acessível pelo celular/TV.";
+      }
+    }
+
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      connectToServer(input.value, false);
+    });
+
+    retryBtn.addEventListener("click", () => {
+      connectToServer(input.value, false);
+    });
+
+    // Se já houver URL salva de um acesso anterior, tenta reconectar automaticamente
+    if (localStorage.getItem(STORAGE_KEY)) {
+      connectToServer(saved, true);
+    }
+  </script>
+</body>
+</html>

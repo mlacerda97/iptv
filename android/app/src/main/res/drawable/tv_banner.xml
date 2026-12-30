@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <!-- Fundo cinematográfico Lumina -->
+    <path
+        android:fillColor="#0A0A0B"
+        android:pathData="M0,0h320v180h-320z" />
+
+    <!-- Cartão sutil interno -->
+    <path
+        android:fillColor="#161618"
+        android:pathData="M18,18h284a14,14 0 0,1 14,14v116a14,14 0 0,1 -14,14h-284a14,14 0 0,1 -14,-14v-116a14,14 0 0,1 14,-14z" />
+
+    <!-- Símbolo Play minimalista -->
+    <path
+        android:fillColor="#F6F5F3"
+        android:pathData="M98,62 L144,90 L98,118 Z" />
+
+    <!-- Ponto âmbar Lumina (lamp) -->
+    <path
+        android:fillColor="#FFB52E"
+        android:pathData="M168,90 m-14,0 a14,14 0 1,0 28,0 a14,14 0 1,0 -28,0" />
+
+    <!-- Barras de sinal TV ao vivo -->
+    <path
+        android:fillColor="#F6F5F3"
+        android:pathData="M202,74h22v7h-22z M202,87h32v7h-32z M202,100h16v7h-16z" />
+</vector>

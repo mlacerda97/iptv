@@ -94,6 +94,14 @@ export default function LuminaTvApp() {
   }, [applyBootstrap]);
 
   useEffect(() => {
+    // Ativa automaticamente o Modo TV quando rodando no Chromecast com Google TV / Android TV
+    const ua = navigator.userAgent || "";
+    if (/LuminaTV-AndroidTV|Android.*TV|GoogleTV|AFT[A-Z0-9]+|BRAVIA/i.test(ua)) {
+      setTvMode(true);
+    }
+  }, []);
+
+  useEffect(() => {
     document.body.dataset.tvMode = tvMode ? "true" : "false";
   }, [tvMode]);
 
