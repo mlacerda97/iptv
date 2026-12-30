@@ -1,0 +1,434 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  INITIAL_CHANNELS,
+  INITIAL_DEVICES,
+  INITIAL_PLAYLISTS,
+  INITIAL_VOD_ITEMS,
+} from "@/data/mockCatalog";
+import {
+  ActivePlayback,
+  Episode,
+  LiveChannel,
+  PairedDevice,
+  PlaylistSource,
+  VodItem,
+} from "@/types/iptv";
+import { NavSection, SidebarNav } from "@/components/SidebarNav";
+import { HomeView } from "@/components/HomeView";
+import { LiveTvView } from "@/components/LiveTvView";
+import { CatalogView, VodDetailModal } from "@/components/CatalogView";
+import { SearchView } from "@/components/SearchView";
+import { AdminPanelView, ImportRequestPayload } from "@/components/AdminPanelView";
+import { VideoPlayerModal } from "@/components/VideoPlayerModal";
+
+interface BootstrapResponse {
+  playlists: PlaylistSource[];
+  channels: LiveChannel[];
+  vodItems: VodItem[];
+  favoriteChannelIds: string[];
+  myListIds: string[];
+  hiddenCategories: string[];
+  pinCategories: string[];
+  devices: PairedDevice[];
+}
+
+export default function LuminaTvApp() {
+  const [section, setSection] = useState<NavSection>("home");
+  const [tvMode, setTvMode] = useState(false);
+
+  const [playlists, setPlaylists] = useState<PlaylistSource[]>(INITIAL_PLAYLISTS);
+  const [channels, setChannels] = useState<LiveChannel[]>(INITIAL_CHANNELS);
+  const [vodItems, setVodItems] = useState<VodItem[]>(INITIAL_VOD_ITEMS);
+  const [devices, setDevices] = useState<PairedDevice[]>(INITIAL_DEVICES);
+
+  const [favoriteChannelIds, setFavoriteChannelIds] = useState<string[]>(
+    INITIAL_CHANNELS.filter((c) => c.isFavorite).map((c) => c.id)
+  );
+  const [myListIds, setMyListIds] = useState<string[]>(["vod-1", "vod-3"]);
+  const [hiddenCategories, setHiddenCategories] = useState<string[]>([]);
+  const [pinCategories, setPinCategories] = useState<string[]>([]);
+
+  const [selectedVodDetail, setSelectedVodDetail] = useState<VodItem | null>(null);
+  const [activePlayback, setActivePlayback] = useState<ActivePlayback | null>(null);
+
+  const applyBootstrap = useCallback((data: BootstrapResponse) => {
+    setPlaylists(data.playlists);
+    setChannels(data.channels);
+    setVodItems(data.vodItems);
+    setFavoriteChannelIds(data.favoriteChannelIds);
+    setMyListIds(data.myListIds);
+    setHiddenCategories(data.hiddenCategories);
+    setPinCategories(data.pinCategories);
+    setDevices(data.devices);
+  }, []);
+
+  // Hidrata todo o estado salvo no banco SQLite ao abrir o app
+  useEffect(() => {
+    fetch("/api/bootstrap", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((data: BootstrapResponse) => applyBootstrap(data))
+      .catch(() => {
+        // Mantém catálogo inicial em memória caso o backend esteja indisponível
+      });
+  }, [applyBootstrap]);
+
+  useEffect(() => {
+    document.body.dataset.tvMode = tvMode ? "true" : "false";
+  }, [tvMode]);
+
+  const visibleChannels = useMemo(
+    () => channels.filter((c) => !hiddenCategories.includes(c.category)),
+    [channels, hiddenCategories]
+  );
+
+  const handleToggleFavoriteChannel = (channelId: string) => {
+    setFavoriteChannelIds((prev) =>
+      prev.includes(channelId)
+        ? prev.filter((id) => id !== channelId)
+        : [...prev, channelId]
+    );
+    fetch("/api/preferences", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "favorite",
+        mediaKey: channelId,
+        mediaType: "live",
+      }),
+    }).catch(() => {});
+  };
+
+  const handleToggleMyList = (vodId: string) => {
+    setMyListIds((prev) =>
+      prev.includes(vodId) ? prev.filter((id) => id !== vodId) : [...prev, vodId]
+    );
+    fetch("/api/preferences", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "favorite",
+        mediaKey: vodId,
+        mediaType: "vod",
+      }),
+    }).catch(() => {});
+  };
+
+  const handlePlayChannel = (channel: LiveChannel) => {
+    setActivePlayback({
+      id: channel.id,
+      channelId: channel.id,
+      title: `${channel.number} · ${channel.name}`,
+      subtitle: `${channel.currentProgram.title} (${channel.currentProgram.startTime}–${channel.currentProgram.endTime})`,
+      streamUrl: channel.streamUrl,
+      type: "live",
+      quality: channel.quality,
+      accentFrom: channel.accentFrom,
+      accentTo: channel.accentTo,
+    });
+  };
+
+  const handlePlayVod = (item: VodItem, episode?: Episode) => {
+    const streamUrl = episode ? episode.streamUrl : item.streamUrl;
+    if (!streamUrl) return;
+    setSelectedVodDetail(null);
+    setActivePlayback({
+      id: item.id,
+      title: episode
+        ? `${item.title} · T${episode.season}E${episode.episode}`
+        : item.title,
+      subtitle: episode ? episode.title : `${item.year} · ${item.duration}`,
+      streamUrl,
+      type: item.type,
+      quality: item.qualityBadges[0] ?? "HD",
+      accentFrom: item.accentFrom,
+      accentTo: item.accentTo,
+    });
+  };
+
+  const handleProgressSave = useCallback(
+    (playback: ActivePlayback, positionSeconds: number, durationSeconds: number) => {
+      if (playback.type === "live" || durationSeconds <= 0) return;
+      const progress = Math.max(
+        1,
+        Math.min(100, Math.round((positionSeconds / durationSeconds) * 100))
+      );
+      const remainingMin = Math.max(
+        1,
+        Math.round((durationSeconds - positionSeconds) / 60)
+      );
+      const label = progress >= 95 ? "Concluído" : `Restam ${remainingMin} min`;
+
+      setVodItems((prev) =>
+        prev.map((v) =>
+          v.id === playback.id
+            ? {
+                ...v,
+                continueWatchingProgress: progress,
+                continueWatchingLabel: label,
+                watchPositionSeconds: positionSeconds,
+              }
+            : v
+        )
+      );
+
+      fetch("/api/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "history",
+          mediaKey: playback.id,
+          mediaType: playback.type,
+          title: playback.title,
+          positionSeconds,
+          durationSeconds,
+        }),
+      }).catch(() => {});
+    },
+    []
+  );
+
+  const handleImportPlaylist = async (
+    payload: ImportRequestPayload
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const res = await fetch("/api/playlists/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as {
+        message?: string;
+        error?: string;
+        bootstrap?: BootstrapResponse;
+      };
+      if (!res.ok) {
+        return { ok: false, message: data.error || "Erro ao importar lista." };
+      }
+      if (data.bootstrap) applyBootstrap(data.bootstrap);
+      return { ok: true, message: data.message || "Lista importada com sucesso!" };
+    } catch {
+      return {
+        ok: false,
+        message: "Não foi possível comunicar com o servidor local.",
+      };
+    }
+  };
+
+  const handleSyncPlaylist = async (
+    playlistId: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const res = await fetch(`/api/playlists/${encodeURIComponent(playlistId)}`, {
+        method: "POST",
+      });
+      const data = (await res.json()) as {
+        message?: string;
+        error?: string;
+        bootstrap?: BootstrapResponse;
+      };
+      if (!res.ok) {
+        return { ok: false, message: data.error || "Erro ao ressincronizar lista." };
+      }
+      if (data.bootstrap) applyBootstrap(data.bootstrap);
+      return { ok: true, message: data.message || "Lista atualizada!" };
+    } catch {
+      return { ok: false, message: "Falha de rede ao ressincronizar." };
+    }
+  };
+
+  const handleRemovePlaylist = async (playlistId: string) => {
+    setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+    setChannels((prev) => prev.filter((c) => c.playlistId !== playlistId));
+    setVodItems((prev) => prev.filter((v) => v.playlistId !== playlistId));
+    try {
+      const res = await fetch(`/api/playlists/${encodeURIComponent(playlistId)}`, {
+        method: "DELETE",
+      });
+      const data = (await res.json()) as { bootstrap?: BootstrapResponse };
+      if (res.ok && data.bootstrap) applyBootstrap(data.bootstrap);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleToggleCategoryVisibility = (category: string) => {
+    setHiddenCategories((prev) =>
+      prev.includes(category)
+        ? prev.filter((c) => c !== category)
+        : [...prev, category]
+    );
+    fetch("/api/preferences", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "category",
+        category,
+        field: "visible",
+      }),
+    }).catch(() => {});
+  };
+
+  const handleToggleCategoryPin = (category: string) => {
+    setPinCategories((prev) =>
+      prev.includes(category)
+        ? prev.filter((c) => c !== category)
+        : [...prev, category]
+    );
+    fetch("/api/preferences", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "category",
+        category,
+        field: "pin_protected",
+      }),
+    }).catch(() => {});
+  };
+
+  const handlePairDevice = async (code: string, deviceName: string) => {
+    const res = await fetch("/api/devices", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, deviceName }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { bootstrap?: BootstrapResponse };
+      if (data.bootstrap) applyBootstrap(data.bootstrap);
+    }
+  };
+
+  const handleRevokeDevice = async (deviceId: string) => {
+    setDevices((prev) => prev.filter((d) => d.id !== deviceId));
+    try {
+      const res = await fetch(`/api/devices?id=${encodeURIComponent(deviceId)}`, {
+        method: "DELETE",
+      });
+      const data = (await res.json()) as { bootstrap?: BootstrapResponse };
+      if (res.ok && data.bootstrap) applyBootstrap(data.bootstrap);
+    } catch {
+      // ignore
+    }
+  };
+
+  const changeSection = (next: NavSection) => {
+    setSection(next);
+    window.scrollTo({ top: 0 });
+  };
+
+  const fullBleed = section === "home" || section === "movies" || section === "series";
+
+  return (
+    <div className="min-h-screen">
+      <SidebarNav
+        activeSection={section}
+        onChangeSection={changeSection}
+        tvMode={tvMode}
+        onToggleTvMode={() => setTvMode((t) => !t)}
+      />
+
+      <div className="pb-[calc(3.75rem+env(safe-area-inset-bottom))] md:pb-0">
+        <main
+          className={
+            fullBleed ? "" : "px-[var(--gutter)] pt-[calc(var(--header-h)+1.5rem)] pb-12"
+          }
+        >
+          {section === "home" && (
+            <HomeView
+              channels={visibleChannels}
+              vodItems={vodItems}
+              myListIds={myListIds}
+              covered={Boolean(selectedVodDetail || activePlayback)}
+              onToggleMyList={handleToggleMyList}
+              onPlayChannel={handlePlayChannel}
+              onPlayVod={(item) => handlePlayVod(item)}
+              onSelectVodDetail={setSelectedVodDetail}
+              onGoToLiveTv={() => changeSection("live")}
+            />
+          )}
+
+          {section === "live" && (
+            <LiveTvView
+              channels={visibleChannels}
+              favoriteChannelIds={favoriteChannelIds}
+              onToggleFavorite={handleToggleFavoriteChannel}
+              onOpenFullscreenPlayer={handlePlayChannel}
+              covered={Boolean(activePlayback)}
+            />
+          )}
+
+          {section === "movies" && (
+            <CatalogView
+              mode="movie"
+              items={vodItems}
+              myListIds={myListIds}
+              onSelectDetail={setSelectedVodDetail}
+              onPlayVod={(item) => handlePlayVod(item)}
+            />
+          )}
+
+          {section === "series" && (
+            <CatalogView
+              mode="series"
+              items={vodItems}
+              myListIds={myListIds}
+              onSelectDetail={setSelectedVodDetail}
+              onPlayVod={(item) => handlePlayVod(item)}
+            />
+          )}
+
+          {section === "search" && (
+            <SearchView
+              channels={visibleChannels}
+              vodItems={vodItems}
+              onPlayChannel={handlePlayChannel}
+              onSelectVodDetail={setSelectedVodDetail}
+            />
+          )}
+
+          {section === "admin" && (
+            <AdminPanelView
+              playlists={playlists}
+              channels={channels}
+              hiddenCategories={hiddenCategories}
+              pinCategories={pinCategories}
+              devices={devices}
+              onImportPlaylist={handleImportPlaylist}
+              onSyncPlaylist={handleSyncPlaylist}
+              onRemovePlaylist={handleRemovePlaylist}
+              onToggleCategoryVisibility={handleToggleCategoryVisibility}
+              onToggleCategoryPin={handleToggleCategoryPin}
+              onPairDevice={handlePairDevice}
+              onRevokeDevice={handleRevokeDevice}
+            />
+          )}
+        </main>
+
+        <footer className="px-[var(--gutter)] py-8 text-sm text-muted">
+          Imagens de demonstração: Blender Foundation (CC BY 3.0) e Unsplash.
+        </footer>
+      </div>
+
+      {/* Modal de Detalhes de Filmes / Séries */}
+      <VodDetailModal
+        item={selectedVodDetail}
+        isInMyList={
+          selectedVodDetail ? myListIds.includes(selectedVodDetail.id) : false
+        }
+        onClose={() => setSelectedVodDetail(null)}
+        onToggleMyList={handleToggleMyList}
+        onPlayVod={handlePlayVod}
+      />
+
+      {/* Player Imersivo Full-Screen */}
+      <VideoPlayerModal
+        playback={activePlayback}
+        channels={visibleChannels}
+        onClose={() => setActivePlayback(null)}
+        onSwitchChannel={handlePlayChannel}
+        onProgressSave={handleProgressSave}
+      />
+    </div>
+  );
+}

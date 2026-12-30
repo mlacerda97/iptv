@@ -1,0 +1,218 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--font-ui), "Segoe UI", Roboto, sans-serif;
+
+  --color-canvas: #0a0a0b;
+  --color-surface: #161618;
+  --color-raised: #222225;
+  --color-line: #2e2e32;
+  --color-ink: #f6f5f3;
+  --color-soft: #c9c8c5;
+  --color-muted: #9b9a97;
+  --color-lamp: #ffb52e;
+  --color-live: #e0252f;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root {
+  color-scheme: dark;
+  --gutter: clamp(1rem, 4vw, 3.75rem);
+  --header-h: 4.25rem;
+}
+
+html {
+  background: var(--color-canvas);
+  scrollbar-color: #47474c transparent;
+}
+
+/* Interface a 3 metros de distância: tudo em rem cresce junto. */
+html:has(body[data-tv-mode="true"]) {
+  font-size: 20px;
+}
+
+html:has(dialog[open]),
+html:has([data-player]) {
+  overflow: hidden;
+}
+
+body {
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background: var(--color-lamp);
+  color: #17120a;
+}
+
+button:not(:disabled) {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-ink);
+  outline-offset: 3px;
+}
+
+/* Cartões de mídia: a imagem cresce e o foco fica evidente no controle remoto */
+.card-art {
+  transition:
+    transform 320ms var(--ease-out-expo),
+    box-shadow 320ms var(--ease-out-expo);
+}
+
+.card:focus-visible {
+  outline: none;
+}
+
+.card:focus-visible .card-art {
+  transform: scale(1.05);
+  outline: 3px solid var(--color-ink);
+  outline-offset: 3px;
+  box-shadow: 0 18px 36px rgb(0 0 0 / 0.6);
+}
+
+@media (hover: hover) {
+  .card:hover .card-art {
+    transform: scale(1.05);
+    box-shadow: 0 18px 36px rgb(0 0 0 / 0.6);
+  }
+}
+
+body[data-tv-mode="true"] .card:is(:hover, :focus-visible) .card-art {
+  transform: scale(1.09);
+  outline: 4px solid var(--color-ink);
+  outline-offset: 3px;
+}
+
+/* Trilhos horizontais de ponta a ponta */
+.rail {
+  display: flex;
+  gap: 0.75rem;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: var(--gutter);
+  padding: 1.25rem var(--gutter);
+  margin-block: -1.25rem;
+  scrollbar-width: none;
+}
+
+.rail > * {
+  flex-shrink: 0;
+  scroll-snap-align: start;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.rail::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Contorno dos numerais do ranking */
+.rank-numeral {
+  color: var(--color-canvas);
+  -webkit-text-stroke: 3px #77767a;
+  paint-order: stroke fill;
+}
+
+/* Controle deslizante do player */
+.scrubber {
+  --fill: 0%;
+  appearance: none;
+  height: 1.5rem;
+  background: transparent;
+  cursor: pointer;
+}
+
+.scrubber::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 99px;
+  background: linear-gradient(
+    to right,
+    var(--color-ink) var(--fill),
+    rgb(255 255 255 / 0.28) var(--fill)
+  );
+}
+
+.scrubber::-moz-range-track {
+  height: 5px;
+  border-radius: 99px;
+  background: rgb(255 255 255 / 0.28);
+}
+
+.scrubber::-moz-range-progress {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--color-ink);
+}
+
+.scrubber::-webkit-slider-thumb {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin-top: -5px;
+  border-radius: 99px;
+  background: var(--color-ink);
+}
+
+.scrubber::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border: 0;
+  border-radius: 99px;
+  background: var(--color-ink);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.78);
+}
+
+.sheet[open] {
+  animation: sheet-in 420ms var(--ease-out-expo);
+}
+
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(28px) scale(0.975);
+  }
+}
+
+/* Aproximação lenta da imagem de destaque */
+.hero-drift {
+  animation: hero-drift 14s ease-out both;
+}
+
+@keyframes hero-drift {
+  from {
+    transform: scale(1.07);
+  }
+}
+
+/* Tempo restante até o próximo destaque */
+.hero-timer {
+  transform-origin: left;
+  animation: hero-timer linear both;
+}
+
+@keyframes hero-timer {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
