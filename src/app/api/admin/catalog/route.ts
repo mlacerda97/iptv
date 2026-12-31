@@ -4,11 +4,14 @@ import { encryptSecret } from "@/lib/crypto";
 import { ensureDailySyncScheduler, runGlobalDailySync } from "@/lib/dailySync";
 import {
   deleteGlobalPlaylistById,
+  deleteOfflineChannelsByIds,
   getPlatformAdminOverview,
+  listGlobalChannelsForHealthCheck,
   saveEpgPrograms,
   saveImportedPlaylist,
   updatePlatformSettings,
 } from "@/lib/db";
+import { checkChannelsInBatches } from "@/lib/streamHealth";
 import { fetchAndParseXmltvUrl } from "@/lib/epgParser";
 import { fetchRemoteM3U, parseM3UIntoMedia } from "@/lib/m3uServer";
 import { syncXtreamServer } from "@/lib/xtreamClient";
@@ -24,7 +27,7 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = (await request.json()) as {
-      action?: "import_global" | "sync_all" | "settings";
+      action?: "import_global" | "sync_all" | "settings" | "prune_offline";
       mode?: "m3u_text" | "m3u_url" | "xtream";
       name?: string;
       m3uContent?: string;
@@ -46,6 +49,24 @@ export async function POST(request: NextRequest) {
       });
       return Response.json({
         message: "Configurações da plataforma atualizadas.",
+        overview: getPlatformAdminOverview(),
+      });
+    }
+
+    if (body.action === "prune_offline") {
+      const targets = listGlobalChannelsForHealthCheck();
+      if (targets.length === 0) {
+        return Response.json({
+          message: "Nenhum canal global para verificar.",
+          overview: getPlatformAdminOverview(),
+        });
+      }
+      const { onlineIds, offlineIds } = await checkChannelsInBatches(targets, 35);
+      deleteOfflineChannelsByIds(offlineIds);
+      return Response.json({
+        message: `Verificação concluída! ${onlineIds.length} canais online mantidos e ${offlineIds.length} links offline/bloqueados removidos.`,
+        onlineCount: onlineIds.length,
+        offlineCount: offlineIds.length,
         overview: getPlatformAdminOverview(),
       });
     }

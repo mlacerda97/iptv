@@ -29,20 +29,25 @@ function isSafeTargetUrl(raw: string): URL | null {
   }
 }
 
-function buildProxyUrl(targetUrl: string): string {
-  return `/api/proxy?url=${encodeURIComponent(targetUrl)}`;
+function buildProxyUrl(targetUrl: string, referer?: string): string {
+  const base = `/api/proxy?url=${encodeURIComponent(targetUrl)}`;
+  return referer ? `${base}&referer=${encodeURIComponent(referer)}` : base;
 }
 
-function resolveAndProxy(ref: string, baseUrl: string): string {
+function resolveAndProxy(ref: string, baseUrl: string, referer?: string): string {
   try {
     const abs = new URL(ref, baseUrl).toString();
-    return buildProxyUrl(abs);
+    return buildProxyUrl(abs, referer);
   } catch {
     return ref;
   }
 }
 
-function rewriteM3u8Manifest(manifest: string, finalBaseUrl: string): string {
+function rewriteM3u8Manifest(
+  manifest: string,
+  finalBaseUrl: string,
+  referer?: string
+): string {
   const lines = manifest.replace(/\r\n/g, "\n").split("\n");
   return lines
     .map((rawLine) => {
@@ -52,12 +57,12 @@ function rewriteM3u8Manifest(manifest: string, finalBaseUrl: string): string {
       if (line.startsWith("#")) {
         // Reescreve URI="..." em #EXT-X-KEY, #EXT-X-MEDIA, #EXT-X-MAP, etc.
         return rawLine.replace(/URI="([^"]+)"/gi, (_, uriValue: string) => {
-          return `URI="${resolveAndProxy(uriValue, finalBaseUrl)}"`;
+          return `URI="${resolveAndProxy(uriValue, finalBaseUrl, referer)}"`;
         });
       }
 
       // Linha de URL de segmento (.ts/.m4s) ou sub-manifesto (.m3u8)
-      return resolveAndProxy(line, finalBaseUrl);
+      return resolveAndProxy(line, finalBaseUrl, referer);
     })
     .join("\n");
 }
@@ -93,11 +98,23 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const rawReferer = request.nextUrl.searchParams.get("referer")?.trim() || undefined;
+  const safeReferer = rawReferer && isSafeTargetUrl(rawReferer) ? rawReferer : undefined;
+
   const upstreamHeaders: Record<string, string> = {
     "User-Agent":
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) LuminaTV/1.0 Chrome/131.0.0.0 Safari/537.36",
     Accept: "*/*",
   };
+
+  if (safeReferer) {
+    upstreamHeaders.Referer = safeReferer;
+    try {
+      upstreamHeaders.Origin = new URL(safeReferer).origin;
+    } catch {
+      // ignore
+    }
+  }
 
   const rangeHeader = request.headers.get("range");
   if (rangeHeader) {
@@ -134,7 +151,7 @@ export async function GET(request: NextRequest) {
     if (looksLikeM3u8) {
       const text = await upstream.text();
       if (text.trimStart().startsWith("#EXTM3U")) {
-        const rewritten = rewriteM3u8Manifest(text, finalUrl);
+        const rewritten = rewriteM3u8Manifest(text, finalUrl, safeReferer);
         return new Response(rewritten, {
           status: 200,
           headers: corsHeaders({

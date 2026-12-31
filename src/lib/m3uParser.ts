@@ -80,18 +80,27 @@ export function parseM3UContent(content: string, playlistId: string): LiveChanne
   const channels: LiveChannel[] = [];
   const seenUrls = new Set<string>();
   let pendingMeta: string | null = null;
+  let pendingReferer: string | undefined = undefined;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.startsWith("#EXTINF")) {
       pendingMeta = line;
+      pendingReferer = extractAttr(line, "http-referrer") || undefined;
+    } else if (line.startsWith("#EXTVLCOPT:http-referrer=")) {
+      pendingReferer = line.slice("#EXTVLCOPT:http-referrer=".length).trim() || pendingReferer;
     } else if (!line.startsWith("#") && pendingMeta) {
       // Evita duplicatas idênticas dentro da mesma lista
       if (seenUrls.has(line)) {
         pendingMeta = null;
+        pendingReferer = undefined;
         continue;
       }
       seenUrls.add(line);
+
+      const effectiveUrl = pendingReferer
+        ? `/api/proxy?url=${encodeURIComponent(line)}&referer=${encodeURIComponent(pendingReferer)}`
+        : line;
 
       const commaIdx = pendingMeta.lastIndexOf(",");
       const rawName =
@@ -130,7 +139,7 @@ export function parseM3UContent(content: string, playlistId: string): LiveChanne
         name: cleanName,
         shortCode,
         category,
-        streamUrl: line,
+        streamUrl: effectiveUrl,
         logoUrl: logoUrl || undefined,
         accentFrom: palette[0],
         accentTo: palette[1],
@@ -149,6 +158,7 @@ export function parseM3UContent(content: string, playlistId: string): LiveChanne
       });
 
       pendingMeta = null;
+      pendingReferer = undefined;
     }
   }
 

@@ -133,6 +133,7 @@ export default function PlatformAdminPage() {
   const [gPass, setGPass] = useState("");
   const [gBusy, setGBusy] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [pruningOffline, setPruningOffline] = useState(false);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<"all" | "active" | "suspended" | "admin">(
     "all"
@@ -409,6 +410,31 @@ export default function PlatformAdminPage() {
       setFeedback({ type: "ok", msg: json.message || "Configuração salva!" });
     } else {
       setFeedback({ type: "err", msg: json.error || "Erro ao salvar." });
+    }
+  };
+
+  const handlePruneOffline = async () => {
+    setPruningOffline(true);
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/admin/catalog", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "prune_offline" }),
+      });
+      const json = (await res.json()) as {
+        message?: string;
+        error?: string;
+        overview?: OverviewPayload;
+      };
+      if (res.ok && json.overview) {
+        setData((prev) => ({ ...prev, ...json.overview! }));
+        setFeedback({ type: "ok", msg: json.message || "Limpeza concluída!" });
+      } else {
+        setFeedback({ type: "err", msg: json.error || "Erro ao verificar canais." });
+      }
+    } finally {
+      setPruningOffline(false);
     }
   };
 
@@ -922,6 +948,16 @@ export default function PlatformAdminPage() {
                       }`}
                     >
                       {data.settings?.dailySyncEnabled ? "Auto 24h ON" : "Auto OFF"}
+                    </button>
+                    <button
+                      disabled={pruningOffline}
+                      onClick={() => void handlePruneOffline()}
+                      className="inline-flex h-11 items-center gap-2 rounded-full bg-raised px-4 text-xs font-bold text-lamp hover:bg-line disabled:opacity-60"
+                    >
+                      <CheckCircle2
+                        className={`h-3.5 w-3.5 ${pruningOffline ? "animate-pulse" : ""}`}
+                      />
+                      {pruningOffline ? "Testando canais..." : "Limpar Offline"}
                     </button>
                     <button
                       disabled={syncingAll}
