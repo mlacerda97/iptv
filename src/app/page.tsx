@@ -3,12 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import {
-  INITIAL_CHANNELS,
-  INITIAL_DEVICES,
-  INITIAL_PLAYLISTS,
-  INITIAL_VOD_ITEMS,
-} from "@/data/mockCatalog";
-import {
   ActivePlayback,
   Episode,
   LiveChannel,
@@ -75,13 +69,13 @@ export default function LuminaTvApp() {
   const [section, setSection] = useState<NavSection>("home");
   const [tvMode, setTvMode] = useState(false);
 
-  const [playlists, setPlaylists] = useState<PlaylistSource[]>(INITIAL_PLAYLISTS);
-  const [channels, setChannels] = useState<LiveChannel[]>(INITIAL_CHANNELS);
-  const [vodItems, setVodItems] = useState<VodItem[]>(INITIAL_VOD_ITEMS);
-  const [devices, setDevices] = useState<PairedDevice[]>(INITIAL_DEVICES);
+  const [playlists, setPlaylists] = useState<PlaylistSource[]>([]);
+  const [channels, setChannels] = useState<LiveChannel[]>([]);
+  const [vodItems, setVodItems] = useState<VodItem[]>([]);
+  const [devices, setDevices] = useState<PairedDevice[]>([]);
   const [totals, setTotals] = useState({
-    channels: INITIAL_CHANNELS.length,
-    vod: INITIAL_VOD_ITEMS.length,
+    channels: 0,
+    vod: 0,
     epg: { totalPrograms: 0, distinctChannels: 0 },
   });
   const [categorySummary, setCategorySummary] = useState<
@@ -89,10 +83,8 @@ export default function LuminaTvApp() {
   >([]);
   const [allowUserPlaylists, setAllowUserPlaylists] = useState(false);
 
-  const [favoriteChannelIds, setFavoriteChannelIds] = useState<string[]>(
-    INITIAL_CHANNELS.filter((c) => c.isFavorite).map((c) => c.id)
-  );
-  const [myListIds, setMyListIds] = useState<string[]>(["vod-1", "vod-3"]);
+  const [favoriteChannelIds, setFavoriteChannelIds] = useState<string[]>([]);
+  const [myListIds, setMyListIds] = useState<string[]>([]);
   const [hiddenCategories, setHiddenCategories] = useState<string[]>([]);
   const [pinCategories, setPinCategories] = useState<string[]>([]);
 

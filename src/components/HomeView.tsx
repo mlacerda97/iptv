@@ -199,6 +199,22 @@ export function HomeView({
   const inList = hero ? myListIds.includes(hero.id) : false;
   const posterWidth = "w-[8.75rem] sm:w-[11.5rem]";
 
+  if (channels.length === 0 && vodItems.length === 0) {
+    return (
+      <div className="flex min-h-[75vh] flex-col items-center justify-center px-[var(--gutter)] pt-[var(--header-h)] text-center">
+        <div className="flex items-center text-4xl font-black tracking-[-0.04em] text-white">
+          lumina<span className="ml-0.5 h-2.5 w-2.5 rounded-full bg-lamp" />
+        </div>
+        <h1 className="mt-5 text-2xl font-bold text-white sm:text-3xl">
+          Seu catálogo está vazio
+        </h1>
+        <p className="mt-2 max-w-md text-sm leading-relaxed text-soft">
+          Nenhum canal, filme ou série cadastrado no momento. Adicione uma fonte no painel administrativo ou em suas listas para começar a assistir.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div>
       {hero && (
@@ -295,7 +311,11 @@ export function HomeView({
         </section>
       )}
 
-      <div className="relative z-10 space-y-11 pb-12 max-md:pt-4 md:-mt-24 md:space-y-14">
+      <div
+        className={`relative z-10 space-y-11 pb-12 max-md:pt-4 md:space-y-14 ${
+          hero ? "md:-mt-24" : "pt-[calc(var(--header-h)+2rem)]"
+        }`}
+      >
         {continueWatching.length > 0 && (
           <Rail title="Continuar assistindo">
             {continueWatching.map((item) => (
@@ -400,17 +420,21 @@ export function HomeView({
           </Rail>
         )}
 
-        <Rail title="Filmes">
-          {movies.map((item) => (
-            <PosterCard key={item.id} item={item} onSelect={onSelectVodDetail} className={posterWidth} />
-          ))}
-        </Rail>
+        {movies.length > 0 && (
+          <Rail title="Filmes">
+            {movies.map((item) => (
+              <PosterCard key={item.id} item={item} onSelect={onSelectVodDetail} className={posterWidth} />
+            ))}
+          </Rail>
+        )}
 
-        <Rail title="Séries para maratonar">
-          {series.map((item) => (
-            <PosterCard key={item.id} item={item} onSelect={onSelectVodDetail} className={posterWidth} />
-          ))}
-        </Rail>
+        {series.length > 0 && (
+          <Rail title="Séries para maratonar">
+            {series.map((item) => (
+              <PosterCard key={item.id} item={item} onSelect={onSelectVodDetail} className={posterWidth} />
+            ))}
+          </Rail>
+        )}
       </div>
     </div>
   );

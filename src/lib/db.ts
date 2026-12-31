@@ -334,172 +334,30 @@ function initSchema(db: DatabaseSync) {
 }
 
 export function seedDemoCatalogForUser(db: DatabaseSync, userId: string) {
-  const existing = db
-    .prepare("SELECT COUNT(*) as count FROM playlists WHERE user_id = ?")
+  // Catálogo inicia limpo (sem canais, filmes ou séries de exemplo).
+  // Apenas garante um registro inicial de dispositivo na criação de conta.
+  const existingDev = db
+    .prepare("SELECT COUNT(*) as count FROM devices WHERE user_id = ?")
     .get(userId) as { count: number };
 
-  if (existing && existing.count > 0) return;
+  if (existingDev && existingDev.count > 0) return;
 
   const now = Date.now();
-  const suffix = userId === DEMO_USER_ID ? "" : `-${userId.slice(-6)}`;
-  const demoPlaylistId = `pl-demo-open${suffix}`;
-
-  const insertPlaylist = db.prepare(`
-    INSERT INTO playlists (
-      id, user_id, name, type, source_label, source_url, epg_url,
-      channel_count, vod_count, status, last_synced_at, auto_refresh_hours, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  for (const pl of INITIAL_PLAYLISTS) {
-    insertPlaylist.run(
-      demoPlaylistId,
-      userId,
-      pl.name,
-      pl.type,
-      pl.sourceLabel,
-      null,
-      pl.epgUrl ?? null,
-      pl.channelCount,
-      pl.vodCount,
-      pl.status,
-      pl.lastSyncedAt,
-      pl.autoRefreshHours,
-      now
-    );
-  }
-
-  const insertChannel = db.prepare(`
-    INSERT INTO channels (
-      id, tvg_id, playlist_id, number, name, short_code, category, stream_url,
-      logo_url, accent_from, accent_to, quality, current_program_json, next_programs_json, sort_order
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  const insertFav = db.prepare(
-    "INSERT OR IGNORE INTO user_favorites (user_id, media_key, media_type, created_at) VALUES (?, ?, ?, ?)"
-  );
-
-  INITIAL_CHANNELS.forEach((ch, idx) => {
-    const chId = `${ch.id}${suffix}`;
-    insertChannel.run(
-      chId,
-      ch.tvgId ?? ch.id,
-      demoPlaylistId,
-      ch.number,
-      ch.name,
-      ch.shortCode,
-      ch.category,
-      ch.streamUrl,
-      ch.logoUrl ?? null,
-      ch.accentFrom,
-      ch.accentTo,
-      ch.quality,
-      JSON.stringify(ch.currentProgram),
-      JSON.stringify(ch.nextPrograms),
-      idx
-    );
-    if (ch.isFavorite) {
-      insertFav.run(userId, chId, "live", now);
-    }
-  });
-
-  const insertVod = db.prepare(`
-    INSERT INTO vod_items (
-      id, playlist_id, type, title, subtitle, synopsis, year, rating, score,
-      duration, genres_json, collection_tag, added_at, quality_badges_json, stream_url, poster_url, xtream_series_id,
-      accent_from, accent_to, accent_glow, tagline, featured, seasons, episodes_json, sort_order
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  const insertHistory = db.prepare(`
-    INSERT OR IGNORE INTO user_watch_history (
-      user_id, media_key, media_type, title, position_seconds, duration_seconds, progress_percent, label, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  INITIAL_VOD_ITEMS.forEach((v, idx) => {
-    const vId = `${v.id}${suffix}`;
-    insertVod.run(
-      vId,
-      demoPlaylistId,
-      v.type,
-      v.title,
-      v.subtitle ?? null,
-      v.synopsis,
-      v.year,
-      v.rating,
-      v.score,
-      v.duration,
-      JSON.stringify(v.genres),
-      v.collection ?? v.genres[0] ?? "Catálogo Geral",
-      now - idx * 3600 * 1000,
-      JSON.stringify(v.qualityBadges),
-      v.streamUrl,
-      v.posterUrl ?? null,
-      v.xtreamSeriesId ?? null,
-      v.accentFrom,
-      v.accentTo,
-      v.accentGlow,
-      v.tagline ?? null,
-      v.featured ? 1 : 0,
-      v.seasons ?? null,
-      v.episodes ? JSON.stringify(v.episodes) : null,
-      idx
-    );
-
-    if (v.continueWatchingProgress && v.continueWatchingProgress > 0) {
-      insertHistory.run(
-        userId,
-        vId,
-        v.type,
-        v.title,
-        0,
-        0,
-        v.continueWatchingProgress,
-        v.continueWatchingLabel ?? `${v.continueWatchingProgress}% assistido`,
-        now - idx * 1000
-      );
-    }
-  });
-
-  insertFav.run(userId, `vod-1${suffix}`, "vod", now);
-  insertFav.run(userId, `vod-3${suffix}`, "vod", now);
-
-  const insertDevice = db.prepare(`
+  db.prepare(`
     INSERT OR IGNORE INTO devices (id, user_id, name, platform, model, pairing_code, last_active, status, ip_masked, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  if (userId === DEMO_USER_ID) {
-    INITIAL_DEVICES.forEach((d, idx) => {
-      insertDevice.run(
-        d.id,
-        userId,
-        d.name,
-        d.platform,
-        d.model,
-        null,
-        d.lastActive,
-        d.status,
-        d.ipMasked,
-        now - idx * 1000
-      );
-    });
-  } else {
-    insertDevice.run(
-      `dev-web-${now}`,
-      userId,
-      "Sessão Atual",
-      "web",
-      "Navegador Web",
-      null,
-      "Ativo agora",
-      "online",
-      "127.0.0.1",
-      now
-    );
-  }
+  `).run(
+    `dev-web-${userId}-${now}`,
+    userId,
+    "Sessão Atual",
+    "web",
+    "Navegador Web",
+    null,
+    "Ativo agora",
+    "online",
+    "127.0.0.1",
+    now
+  );
 }
 
 let schemaInitializedForModule = false;

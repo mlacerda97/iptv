@@ -122,7 +122,7 @@ export function CatalogView({
     needsServerQuery && remoteItems !== null && remoteItems.length < remoteTotal;
 
   return (
-    <div className="pb-12">
+    <div className={`pb-12 ${hero ? "" : "pt-[calc(var(--header-h)+1.5rem)]"}`}>
       {hero && (
         <section className="relative flex h-[68svh] min-h-[30rem] max-h-[44rem] items-end">
           <Backdrop
