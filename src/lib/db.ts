@@ -8,6 +8,7 @@ import {
   INITIAL_VOD_ITEMS,
 } from "@/data/mockCatalog";
 import { ParsedEpgProgram } from "@/lib/epgParser";
+import { normalizeMediaTitle } from "@/lib/m3uServer";
 import {
   EpgProgram,
   Episode,
@@ -958,6 +959,119 @@ export function saveEpgPrograms(epgSource: string, programs: ParsedEpgProgram[])
   }
 }
 
+function qualityRank(q: string): number {
+  const up = q.toUpperCase();
+  if (up.includes("4K") || up.includes("UHD")) return 3;
+  if (up.includes("FHD") || up.includes("1080")) return 2;
+  return 1;
+}
+
+/**
+ * Deduplica canais entre múltiplas listas (mantendo maior qualidade e quem tem logo).
+ */
+function deduplicateChannels(list: LiveChannel[]): LiveChannel[] {
+  const map = new Map<string, LiveChannel>();
+  for (const ch of list) {
+    const key = ch.tvgId
+      ? `tvg:${ch.tvgId.toLowerCase()}`
+      : `name:${normalizeMediaTitle(ch.name) || ch.id}`;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, ch);
+      continue;
+    }
+    const curScore = qualityRank(ch.quality) * 2 + (ch.logoUrl ? 1 : 0);
+    const prevScore = qualityRank(existing.quality) * 2 + (existing.logoUrl ? 1 : 0);
+    if (curScore > prevScore) {
+      map.set(key, ch);
+    }
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * Deduplica filmes e mescla episódios de séries duplicadas vindas de múltiplas listas,
+ * além de aplicar bônus dinâmico de popularidade real (assistidos + favoritados na plataforma).
+ */
+function deduplicateAndRankVod(
+  db: DatabaseSync,
+  list: VodItem[]
+): VodItem[] {
+  const watchCounts = new Map<string, number>();
+  const favCounts = new Map<string, number>();
+
+  const watchRows = db
+    .prepare("SELECT media_key, COUNT(*) as cnt FROM user_watch_history GROUP BY media_key")
+    .all() as unknown as Array<{ media_key: string; cnt: number }>;
+  for (const r of watchRows) watchCounts.set(r.media_key, r.cnt);
+
+  const favRows = db
+    .prepare(
+      "SELECT media_key, COUNT(*) as cnt FROM user_favorites WHERE media_type = 'vod' GROUP BY media_key"
+    )
+    .all() as unknown as Array<{ media_key: string; cnt: number }>;
+  for (const r of favRows) favCounts.set(r.media_key, r.cnt);
+
+  const map = new Map<string, VodItem>();
+
+  for (const item of list) {
+    const normTitle = normalizeMediaTitle(item.title) || item.id;
+    const key =
+      item.type === "series"
+        ? `series:${normTitle}`
+        : `movie:${normTitle}|${item.year}`;
+
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, {
+        ...item,
+        episodes: item.episodes ? [...item.episodes] : undefined,
+      });
+      continue;
+    }
+
+    if (item.type === "series") {
+      // Mescla episódios e temporadas de múltiplas listas sem duplicar SxxExx
+      const mergedEps = [...(existing.episodes ?? [])];
+      const epKeys = new Set(mergedEps.map((e) => `s${e.season}e${e.episode}`));
+      for (const ep of item.episodes ?? []) {
+        const ek = `s${ep.season}e${ep.episode}`;
+        if (!epKeys.has(ek)) {
+          epKeys.add(ek);
+          mergedEps.push(ep);
+        }
+      }
+      mergedEps.sort((a, b) =>
+        a.season !== b.season ? a.season - b.season : a.episode - b.episode
+      );
+      const seasonsSet = new Set(mergedEps.map((e) => e.season));
+      existing.episodes = mergedEps.length > 0 ? mergedEps : existing.episodes;
+      existing.seasons = Math.max(existing.seasons ?? 1, seasonsSet.size || 1);
+      if (!existing.posterUrl && item.posterUrl) existing.posterUrl = item.posterUrl;
+      if (item.featured) existing.featured = true;
+    } else {
+      // Para filmes duplicados entre listas, mantém o de melhor qualidade / com capa
+      const curRank =
+        qualityRank(item.qualityBadges[0] || "HD") * 2 + (item.posterUrl ? 1 : 0);
+      const prevRank =
+        qualityRank(existing.qualityBadges[0] || "HD") * 2 + (existing.posterUrl ? 1 : 0);
+      if (curRank > prevRank) {
+        map.set(key, item);
+      }
+    }
+  }
+
+  // Aplica bônus real de popularidade da plataforma (assistidos + Minha Lista) no score dos Top 10
+  return Array.from(map.values()).map((v) => {
+    const watches = watchCounts.get(v.id) ?? 0;
+    const favs = favCounts.get(v.id) ?? 0;
+    if (watches === 0 && favs === 0) return v;
+    const base = Number(v.score) || 8.0;
+    const boosted = Math.min(9.9, base + watches * 0.15 + favs * 0.2);
+    return { ...v, score: boosted.toFixed(1) };
+  });
+}
+
 export function queryCatalog(
   userId: string,
   params: {
@@ -1033,9 +1147,11 @@ export function queryCatalog(
       )
       .all(...args, limit, offset) as unknown as ChannelDbRow[];
 
-    const mapped = enrichChannelsWithEpg(
-      db,
-      rows.map((r) => mapChannelRow(r, favLive))
+    const mapped = deduplicateChannels(
+      enrichChannelsWithEpg(
+        db,
+        rows.map((r) => mapChannelRow(r, favLive))
+      )
     );
 
     return { items: mapped, total, limit, offset };
@@ -1094,7 +1210,10 @@ export function queryCatalog(
     .all(...args, limit, offset) as unknown as VodDbRow[];
 
   return {
-    items: rows.map((r) => mapVodRow(r, historyMap)),
+    items: deduplicateAndRankVod(
+      db,
+      rows.map((r) => mapVodRow(r, historyMap))
+    ),
     total,
     limit,
     offset,
@@ -1191,9 +1310,11 @@ export function getBootstrapData(userId: string = DEMO_USER_ID) {
     )
     .all(userId) as unknown as ChannelDbRow[];
 
-  const channels = enrichChannelsWithEpg(
-    db,
-    channelRows.map((c) => mapChannelRow(c, favLiveSet))
+  const channels = deduplicateChannels(
+    enrichChannelsWithEpg(
+      db,
+      channelRows.map((c) => mapChannelRow(c, favLiveSet))
+    )
   );
 
   const vodRows = db
@@ -1202,11 +1323,14 @@ export function getBootstrapData(userId: string = DEMO_USER_ID) {
        INNER JOIN playlists p ON p.id = v.playlist_id
        WHERE (p.user_id = ? OR p.is_global = 1)
        ORDER BY v.featured DESC, p.is_global DESC, p.created_at DESC, v.sort_order ASC
-       LIMIT 200`
+       LIMIT 300`
     )
     .all(userId) as unknown as VodDbRow[];
 
-  const vodItems = vodRows.map((v) => mapVodRow(v, historyMap));
+  const vodItems = deduplicateAndRankVod(
+    db,
+    vodRows.map((v) => mapVodRow(v, historyMap))
+  );
 
   const prefRows = db
     .prepare("SELECT category, visible, pin_protected FROM user_category_prefs WHERE user_id = ?")
