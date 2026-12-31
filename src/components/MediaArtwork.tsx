@@ -229,23 +229,34 @@ export function ChannelCard({
 }
 
 export function ChannelBadge({ channel }: { channel: LiveChannel }) {
-  const [imgError, setImgError] = useState(false);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+
+  useEffect(() => {
+    setState("loading");
+  }, [channel.logoUrl]);
+
+  const showImg = Boolean(channel.logoUrl) && state !== "error";
 
   return (
     <span
-      className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md text-xs font-extrabold text-white"
-      style={{ background: channel.logoUrl && !imgError ? "#000" : channel.accentFrom }}
+      className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md text-xs font-extrabold text-white"
+      style={{
+        background: state === "ready" ? "#000" : channel.accentFrom,
+      }}
     >
-      {channel.logoUrl && !imgError ? (
+      {state !== "ready" && <span>{channel.shortCode}</span>}
+      {showImg && (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={channel.logoUrl}
           alt=""
-          onError={() => setImgError(true)}
-          className="h-full w-full object-contain p-1"
+          loading="lazy"
+          onLoad={() => setState("ready")}
+          onError={() => setState("error")}
+          className={`absolute inset-0 h-full w-full object-contain p-1 transition-opacity duration-300 ${
+            state === "ready" ? "opacity-100" : "opacity-0"
+          }`}
         />
-      ) : (
-        channel.shortCode
       )}
     </span>
   );

@@ -1,7 +1,63 @@
+import {
+  deleteOfflineChannelsByIds,
+  listGlobalChannelsForHealthCheck,
+  listGlobalVodForHealthCheck,
+} from "@/lib/db";
+
 export interface HealthTarget {
   id: string;
   streamUrl: string;
   kind: "live" | "vod";
+}
+
+export interface HealthJobStatus {
+  running: boolean;
+  cancelled: boolean;
+  scope: "live" | "all";
+  total: number;
+  processed: number;
+  online: number;
+  removed: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  message: string;
+}
+
+declare global {
+  var __luminaHealthJob: HealthJobStatus | undefined;
+  var __luminaHealthCancelRequested: boolean | undefined;
+}
+
+function defaultJobStatus(): HealthJobStatus {
+  return {
+    running: false,
+    cancelled: false,
+    scope: "live",
+    total: 0,
+    processed: 0,
+    online: 0,
+    removed: 0,
+    startedAt: null,
+    finishedAt: null,
+    message: "",
+  };
+}
+
+export function getHealthJobStatus(): HealthJobStatus {
+  if (!globalThis.__luminaHealthJob) {
+    globalThis.__luminaHealthJob = defaultJobStatus();
+  }
+  return globalThis.__luminaHealthJob;
+}
+
+export function requestStopHealthJob(): HealthJobStatus {
+  globalThis.__luminaHealthCancelRequested = true;
+  const job = getHealthJobStatus();
+  if (job.running) {
+    job.cancelled = true;
+    job.message = "Cancelando verificação após o lote atual...";
+  }
+  return job;
 }
 
 function unwrapProxyTarget(raw: string): { url: string; referer?: string } {
@@ -26,7 +82,7 @@ async function isStreamOnline(
   if (!/^https?:\/\//i.test(url)) return false;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
+  const timer = setTimeout(() => controller.abort(), 3200);
 
   try {
     const headers: Record<string, string> = {
@@ -61,7 +117,6 @@ async function isStreamOnline(
     const ct = (res.headers.get("content-type") || "").toLowerCase();
     const finalUrl = (res.url || url).toLowerCase();
 
-    // Página HTML de erro/bloqueio nunca é stream de vídeo
     if (ct.includes("text/html")) {
       res.body?.cancel().catch(() => {});
       return false;
@@ -96,7 +151,6 @@ async function isStreamOnline(
       );
     }
 
-    // Para TV ao vivo no browser, aceita MP4/WebM e MPEG-TS (video/mp2t ou byte de sincronização 0x47)
     if (
       ct.includes("video/mp4") ||
       ct.includes("video/webm") ||
@@ -106,7 +160,6 @@ async function isStreamOnline(
       return true;
     }
 
-    // Verifica assinatura de MPEG-TS (byte 0x47) ou manifesto #EXTM3U em streams sem extensão/Content-Type genérico
     const reader = res.body?.getReader();
     if (!reader) return false;
     const chunk = await reader.read();
@@ -127,26 +180,109 @@ async function isStreamOnline(
   }
 }
 
-export async function checkChannelsInBatches(
-  targets: Array<{ id: string; streamUrl: string; kind?: "live" | "vod" }>,
-  concurrency = 40
-): Promise<{ onlineIds: string[]; offlineIds: string[] }> {
-  const onlineIds: string[] = [];
-  const offlineIds: string[] = [];
+export function startBackgroundHealthCheck(params: {
+  playlistId?: string;
+  includeVod: boolean;
+}): HealthJobStatus {
+  const existing = getHealthJobStatus();
+  if (existing.running) return existing;
 
-  for (let i = 0; i < targets.length; i += concurrency) {
-    const batch = targets.slice(i, i + concurrency);
-    const results = await Promise.all(
-      batch.map(async (item) => ({
-        id: item.id,
-        ok: await isStreamOnline(item.streamUrl, item.kind ?? "live"),
+  const chTargets: HealthTarget[] = listGlobalChannelsForHealthCheck(
+    params.playlistId
+  ).map((c) => ({
+    id: c.id,
+    streamUrl: c.streamUrl,
+    kind: "live",
+  }));
+
+  const vodTargets: HealthTarget[] = params.includeVod
+    ? listGlobalVodForHealthCheck(params.playlistId).map((v) => ({
+        id: v.id,
+        streamUrl: v.streamUrl,
+        kind: "vod",
       }))
-    );
-    for (const r of results) {
-      if (r.ok) onlineIds.push(r.id);
-      else offlineIds.push(r.id);
-    }
-  }
+    : [];
 
-  return { onlineIds, offlineIds };
+  const allTargets = [...chTargets, ...vodTargets];
+  globalThis.__luminaHealthCancelRequested = false;
+
+  const job: HealthJobStatus = {
+    running: allTargets.length > 0,
+    cancelled: false,
+    scope: params.includeVod ? "all" : "live",
+    total: allTargets.length,
+    processed: 0,
+    online: 0,
+    removed: 0,
+    startedAt: Date.now(),
+    finishedAt: allTargets.length === 0 ? Date.now() : null,
+    message:
+      allTargets.length === 0
+        ? "Nenhum item global para verificar."
+        : `Verificando ${allTargets.length.toLocaleString("pt-BR")} itens em lotes de 60...`,
+  };
+  globalThis.__luminaHealthJob = job;
+
+  if (allTargets.length === 0) return job;
+
+  const BATCH_SIZE = 60;
+
+  void (async () => {
+    try {
+      for (let i = 0; i < allTargets.length; i += BATCH_SIZE) {
+        if (globalThis.__luminaHealthCancelRequested) {
+          job.cancelled = true;
+          break;
+        }
+
+        const batch = allTargets.slice(i, i + BATCH_SIZE);
+        const results = await Promise.all(
+          batch.map(async (item) => ({
+            id: item.id,
+            kind: item.kind,
+            ok: await isStreamOnline(item.streamUrl, item.kind),
+          }))
+        );
+
+        const deadChannels: string[] = [];
+        const deadVod: string[] = [];
+
+        for (const r of results) {
+          job.processed++;
+          if (r.ok) {
+            job.online++;
+          } else {
+            job.removed++;
+            if (r.kind === "live") deadChannels.push(r.id);
+            else deadVod.push(r.id);
+          }
+        }
+
+        // Remove imediatamente os mortos deste lote no SQLite (progresso salvo em tempo real!)
+        if (deadChannels.length > 0 || deadVod.length > 0) {
+          deleteOfflineChannelsByIds(deadChannels, deadVod);
+        }
+
+        job.message = `Testados ${job.processed.toLocaleString(
+          "pt-BR"
+        )} de ${job.total.toLocaleString("pt-BR")} · ${job.online.toLocaleString(
+          "pt-BR"
+        )} online · ${job.removed.toLocaleString("pt-BR")} removidos`;
+      }
+    } finally {
+      job.running = false;
+      job.finishedAt = Date.now();
+      job.message = job.cancelled
+        ? `Verificação interrompida: ${job.online.toLocaleString(
+            "pt-BR"
+          )} online mantidos e ${job.removed.toLocaleString("pt-BR")} removidos.`
+        : `Limpeza concluída! ${job.online.toLocaleString(
+            "pt-BR"
+          )} itens online mantidos e ${job.removed.toLocaleString(
+            "pt-BR"
+          )} offline removidos.`;
+    }
+  })();
+
+  return job;
 }

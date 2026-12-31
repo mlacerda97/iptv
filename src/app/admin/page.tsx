@@ -137,7 +137,15 @@ export default function PlatformAdminPage() {
   const [gPass, setGPass] = useState("");
   const [gBusy, setGBusy] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
-  const [pruningOffline, setPruningOffline] = useState(false);
+  const [healthJob, setHealthJob] = useState<{
+    running: boolean;
+    total: number;
+    processed: number;
+    online: number;
+    removed: number;
+    message: string;
+  } | null>(null);
+  const pruningOffline = Boolean(healthJob?.running);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<"all" | "active" | "suspended" | "admin">(
     "all"
@@ -189,7 +197,44 @@ export default function PlatformAdminPage() {
 
   useEffect(() => {
     void loadOverview();
+    fetch("/api/admin/catalog", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.healthJob?.running) setHealthJob(d.healthJob);
+      })
+      .catch(() => {});
   }, [loadOverview]);
+
+  // Polling ao vivo do progresso da verificação em segundo plano
+  useEffect(() => {
+    if (!healthJob?.running) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch("/api/admin/catalog", { cache: "no-store" });
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          healthJob?: {
+            running: boolean;
+            total: number;
+            processed: number;
+            online: number;
+            removed: number;
+            message: string;
+          };
+        };
+        if (json.healthJob) {
+          setHealthJob(json.healthJob);
+          if (!json.healthJob.running) {
+            setFeedback({ type: "ok", msg: json.healthJob.message });
+            void loadOverview();
+          }
+        }
+      } catch {
+        // tenta no próximo ciclo
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [healthJob?.running, loadOverview]);
 
   const filteredUsers = useMemo(() => {
     if (!data) return [];
@@ -417,12 +462,8 @@ export default function PlatformAdminPage() {
     }
   };
 
-  const handlePruneOffline = async (playlistId?: string) => {
-    setPruningOffline(true);
-    setFeedback({
-      type: "ok",
-      msg: "Testando links em paralelo no servidor... Aguarde alguns segundos (listas grandes podem levar até 1 minuto).",
-    });
+  const handlePruneOffline = async (playlistId?: string, includeVod = false) => {
+    setFeedback(null);
     try {
       const res = await fetch("/api/admin/catalog", {
         method: "POST",
@@ -430,22 +471,55 @@ export default function PlatformAdminPage() {
         body: JSON.stringify({
           action: "prune_offline",
           playlistId,
-          includeVod: true,
+          includeVod,
         }),
       });
       const json = (await res.json()) as {
         message?: string;
         error?: string;
-        overview?: OverviewPayload;
+        healthJob?: {
+          running: boolean;
+          total: number;
+          processed: number;
+          online: number;
+          removed: number;
+          message: string;
+        };
       };
-      if (res.ok && json.overview) {
-        setData((prev) => ({ ...prev, ...json.overview! }));
-        setFeedback({ type: "ok", msg: json.message || "Limpeza concluída!" });
-      } else {
-        setFeedback({ type: "err", msg: json.error || "Erro ao verificar canais." });
+      if (!res.ok) {
+        setFeedback({ type: "err", msg: json.error || "Erro ao iniciar verificação." });
+        return;
       }
-    } finally {
-      setPruningOffline(false);
+      if (json.healthJob) {
+        setHealthJob(json.healthJob);
+        if (!json.healthJob.running) {
+          setFeedback({ type: "ok", msg: json.healthJob.message });
+          void loadOverview();
+        }
+      }
+    } catch {
+      setFeedback({ type: "err", msg: "Erro ao comunicar com o servidor." });
+    }
+  };
+
+  const handleStopPrune = async () => {
+    const res = await fetch("/api/admin/catalog", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "prune_stop" }),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as {
+        healthJob?: {
+          running: boolean;
+          total: number;
+          processed: number;
+          online: number;
+          removed: number;
+          message: string;
+        };
+      };
+      if (json.healthJob) setHealthJob(json.healthJob);
     }
   };
 
@@ -993,29 +1067,76 @@ export default function PlatformAdminPage() {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-lamp/35 bg-surface p-5 md:col-span-2">
-                  <div>
-                    <h3 className="text-base font-bold text-white">
-                      Verificador Automático — Remover Canais & VOD que Não Pegam
-                    </h3>
-                    <p className="mt-1 text-xs leading-relaxed text-soft">
-                      Testa em paralelo todos os canais ao vivo, filmes e séries publicados no catálogo global e remove automaticamente tudo que retornar erro (403, 404, bloqueado ou fora do ar).
-                    </p>
+                <div className="space-y-4 rounded-2xl border border-lamp/35 bg-surface p-5 md:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-base font-bold text-white">
+                        Verificador Automático — Remover Canais & VOD que Não Pegam
+                      </h3>
+                      <p className="mt-1 text-xs leading-relaxed text-soft">
+                        Roda em segundo plano no servidor em lotes de 60 e salva o progresso em tempo real no SQLite. Use <strong>Só Canais ao Vivo</strong> para limpar rápido em ~1 min.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {pruningOffline ? (
+                        <button
+                          onClick={() => void handleStopPrune()}
+                          className="inline-flex h-11 items-center gap-2 rounded-lg bg-red-500/20 px-4 text-sm font-bold text-red-200 hover:bg-red-500/30"
+                        >
+                          <Ban className="h-4 w-4" />
+                          Parar verificação
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            onClick={() => void handlePruneOffline(undefined, false)}
+                            className="inline-flex h-11 items-center gap-2 rounded-lg bg-lamp px-4 text-sm font-bold text-black hover:bg-lamp/90"
+                          >
+                            <CheckCircle2 className="h-4 w-4" />
+                            Limpar Só Canais ao Vivo (Rápido)
+                          </button>
+                          <button
+                            onClick={() => void handlePruneOffline(undefined, true)}
+                            className="inline-flex h-11 items-center gap-2 rounded-lg bg-raised px-4 text-sm font-semibold text-white hover:bg-line"
+                          >
+                            Limpar Tudo (TV + VOD)
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <button
-                    disabled={pruningOffline}
-                    onClick={() => void handlePruneOffline()}
-                    className="inline-flex h-12 shrink-0 items-center gap-2 rounded-lg bg-lamp px-5 text-sm font-bold text-black transition hover:bg-lamp/90 disabled:opacity-60"
-                  >
-                    {pruningOffline ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="h-4 w-4" />
-                    )}
-                    {pruningOffline
-                      ? "Verificando links..."
-                      : "Verificar & Remover Offline"}
-                  </button>
+
+                  {healthJob && (healthJob.running || healthJob.total > 0) && (
+                    <div className="rounded-xl bg-canvas p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-white">
+                          {healthJob.running && (
+                            <Loader2 className="mr-1.5 inline h-3.5 w-3.5 animate-spin text-lamp" />
+                          )}
+                          {healthJob.message}
+                        </span>
+                        <span className="font-mono font-bold text-lamp">
+                          {healthJob.total > 0
+                            ? `${Math.round((healthJob.processed / healthJob.total) * 100)}%`
+                            : "0%"}
+                        </span>
+                      </div>
+                      <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-raised">
+                        <div
+                          className="h-full rounded-full bg-lamp transition-all duration-300"
+                          style={{
+                            width:
+                              healthJob.total > 0
+                                ? `${Math.min(
+                                    100,
+                                    Math.round((healthJob.processed / healthJob.total) * 100)
+                                  )}%`
+                                : "0%",
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

@@ -4,21 +4,28 @@ import { encryptSecret } from "@/lib/crypto";
 import { ensureDailySyncScheduler, runGlobalDailySync } from "@/lib/dailySync";
 import {
   deleteGlobalPlaylistById,
-  deleteOfflineChannelsByIds,
   getPlatformAdminOverview,
-  listGlobalChannelsForHealthCheck,
-  listGlobalVodForHealthCheck,
   saveEpgPrograms,
   saveImportedPlaylist,
   updatePlatformSettings,
 } from "@/lib/db";
-import { checkChannelsInBatches } from "@/lib/streamHealth";
+import {
+  getHealthJobStatus,
+  requestStopHealthJob,
+  startBackgroundHealthCheck,
+} from "@/lib/streamHealth";
 import { fetchAndParseXmltvUrl } from "@/lib/epgParser";
 import { fetchRemoteM3U, parseM3UIntoMedia } from "@/lib/m3uServer";
 import { syncXtreamServer } from "@/lib/xtreamClient";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+export async function GET(request: NextRequest) {
+  const guard = requireAdmin(request);
+  if (guard.error) return guard.error;
+  return Response.json({ healthJob: getHealthJobStatus() });
+}
 
 export async function POST(request: NextRequest) {
   ensureDailySyncScheduler();
@@ -92,7 +99,12 @@ export async function POST(request: NextRequest) {
     }
 
     const body = (await request.json()) as {
-      action?: "import_global" | "sync_all" | "settings" | "prune_offline";
+      action?:
+        | "import_global"
+        | "sync_all"
+        | "settings"
+        | "prune_offline"
+        | "prune_stop";
       playlistId?: string;
       includeVod?: boolean;
       mode?: "m3u_text" | "m3u_url" | "xtream";
@@ -120,55 +132,27 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    if (body.action === "prune_offline") {
-      const chTargets = listGlobalChannelsForHealthCheck(body.playlistId).map((c) => ({
-        id: c.id,
-        streamUrl: c.streamUrl,
-        kind: "live" as const,
-      }));
-      const vodTargets =
-        body.includeVod !== false
-          ? listGlobalVodForHealthCheck(body.playlistId).map((v) => ({
-              id: v.id,
-              streamUrl: v.streamUrl,
-              kind: "vod" as const,
-            }))
-          : [];
-
-      if (chTargets.length === 0 && vodTargets.length === 0) {
-        return Response.json({
-          message: "Nenhum canal ou título VOD global cadastrado para verificar.",
-          overview: getPlatformAdminOverview(),
-        });
-      }
-
-      const [chResult, vodResult] = await Promise.all([
-        checkChannelsInBatches(chTargets, 40),
-        checkChannelsInBatches(vodTargets, 40),
-      ]);
-
-      deleteOfflineChannelsByIds(chResult.offlineIds, vodResult.offlineIds);
-
-      const parts: string[] = [];
-      if (chTargets.length > 0) {
-        parts.push(
-          `Canais: ${chResult.onlineIds.length} online / ${chResult.offlineIds.length} removidos`
-        );
-      }
-      if (vodTargets.length > 0) {
-        parts.push(
-          `Filmes & Séries: ${vodResult.onlineIds.length} online / ${vodResult.offlineIds.length} removidos`
-        );
-      }
-
+    if (body.action === "prune_stop") {
+      const job = requestStopHealthJob();
       return Response.json({
-        message: `Limpeza concluída! ${parts.join(" · ")}.`,
-        channelsOnline: chResult.onlineIds.length,
-        channelsRemoved: chResult.offlineIds.length,
-        vodOnline: vodResult.onlineIds.length,
-        vodRemoved: vodResult.offlineIds.length,
+        message: job.message,
+        healthJob: job,
         overview: getPlatformAdminOverview(),
       });
+    }
+
+    if (body.action === "prune_offline") {
+      const job = startBackgroundHealthCheck({
+        playlistId: body.playlistId,
+        includeVod: body.includeVod === true,
+      });
+      return Response.json(
+        {
+          message: job.message,
+          healthJob: job,
+        },
+        { status: 202 }
+      );
     }
 
     if (body.action === "sync_all") {
