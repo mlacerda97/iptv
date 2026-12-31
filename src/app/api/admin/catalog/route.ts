@@ -26,6 +26,70 @@ export async function POST(request: NextRequest) {
   if (guard.error) return guard.error;
 
   try {
+    const contentType = request.headers.get("content-type") || "";
+
+    // Upload direto de arquivo .m3u / .m3u8 via FormData (suporta arquivos grandes sem overhead de JSON)
+    if (contentType.includes("multipart/form-data")) {
+      const form = await request.formData();
+      const file = form.get("file");
+      const rawName = String(form.get("name") || "").trim();
+      const epgUrl = String(form.get("epgUrl") || "").trim() || undefined;
+
+      if (!(file instanceof File) || file.size === 0) {
+        return Response.json(
+          { error: "Selecione um arquivo .m3u ou .m3u8 válido." },
+          { status: 400 }
+        );
+      }
+
+      const content = await file.text();
+      const playlistId = `pl-global-${Date.now()}`;
+      const { channels, vodItems, totalFound } = parseM3UIntoMedia(content, playlistId);
+
+      if (totalFound === 0) {
+        return Response.json(
+          { error: "Nenhuma entrada #EXTINF válida foi encontrada neste arquivo." },
+          { status: 400 }
+        );
+      }
+
+      const fallbackName = file.name.replace(/\.(m3u8?|txt)$/i, "") || "Lista M3U8 Global";
+      saveImportedPlaylist({
+        id: playlistId,
+        userId: guard.user.id,
+        isGlobal: true,
+        name: rawName || fallbackName,
+        type: "m3u_file",
+        sourceLabel: `arquivo://${file.name}`,
+        epgUrl,
+        channels,
+        vodItems,
+      });
+
+      let epgNote = "";
+      if (epgUrl) {
+        try {
+          const parsed = await fetchAndParseXmltvUrl(epgUrl);
+          if (parsed.programs.length > 0) {
+            saveEpgPrograms(epgUrl, parsed.programs);
+            epgNote = ` EPG sincronizado (${parsed.programs.length} programas).`;
+          }
+        } catch {
+          epgNote = " (EPG indisponível no momento.)";
+        }
+      }
+
+      const cappedNote =
+        totalFound > channels.length + vodItems.length
+          ? ` (indexados ${channels.length} canais e ${vodItems.length} VOD de ${totalFound} encontrados)`
+          : "";
+
+      return Response.json({
+        message: `Arquivo "${file.name}" publicado para todos os usuários! ${channels.length} canais e ${vodItems.length} títulos VOD salvos${cappedNote}.${epgNote}`,
+        overview: getPlatformAdminOverview(),
+      });
+    }
+
     const body = (await request.json()) as {
       action?: "import_global" | "sync_all" | "settings" | "prune_offline";
       mode?: "m3u_text" | "m3u_url" | "xtream";

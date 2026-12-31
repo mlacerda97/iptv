@@ -12,7 +12,7 @@ export async function fetchRemoteM3U(url: string): Promise<string> {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  const timer = setTimeout(() => controller.abort(), 60000);
   try {
     const res = await fetch(trimmed, {
       headers: {

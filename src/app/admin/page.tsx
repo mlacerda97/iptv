@@ -8,6 +8,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Database,
+  FileUp,
   Globe,
   KeyRound,
   ListVideo,
@@ -123,8 +124,11 @@ export default function PlatformAdminPage() {
   const [tab, setTab] = useState<"users" | "catalog" | "create" | "sessions">("users");
 
   // Catálogo Global & Sync Diário state
-  const [gMode, setGMode] = useState<"m3u_url" | "m3u_text" | "xtream">("m3u_url");
+  const [gMode, setGMode] = useState<"m3u_file" | "m3u_url" | "m3u_text" | "xtream">(
+    "m3u_file"
+  );
   const [gName, setGName] = useState("");
+  const [gFile, setGFile] = useState<File | null>(null);
   const [gUrl, setGUrl] = useState("");
   const [gText, setGText] = useState("");
   const [gEpg, setGEpg] = useState("");
@@ -468,21 +472,40 @@ export default function PlatformAdminPage() {
     setGBusy(true);
     setFeedback(null);
     try {
-      const res = await fetch("/api/admin/catalog", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "import_global",
-          mode: gMode,
-          name: gName.trim() || undefined,
-          m3uUrl: gMode === "m3u_url" ? gUrl : undefined,
-          m3uContent: gMode === "m3u_text" ? gText : undefined,
-          epgUrl: gEpg.trim() || undefined,
-          xtreamHost: gMode === "xtream" ? gHost : undefined,
-          xtreamUser: gMode === "xtream" ? gUser : undefined,
-          xtreamPass: gMode === "xtream" ? gPass : undefined,
-        }),
-      });
+      let res: Response;
+      if (gMode === "m3u_file") {
+        if (!gFile) {
+          setFeedback({
+            type: "err",
+            msg: "Escolha um arquivo .m3u ou .m3u8 do seu computador primeiro.",
+          });
+          return;
+        }
+        const form = new FormData();
+        form.append("file", gFile);
+        if (gName.trim()) form.append("name", gName.trim());
+        if (gEpg.trim()) form.append("epgUrl", gEpg.trim());
+        res = await fetch("/api/admin/catalog", {
+          method: "POST",
+          body: form,
+        });
+      } else {
+        res = await fetch("/api/admin/catalog", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "import_global",
+            mode: gMode,
+            name: gName.trim() || undefined,
+            m3uUrl: gMode === "m3u_url" ? gUrl : undefined,
+            m3uContent: gMode === "m3u_text" ? gText : undefined,
+            epgUrl: gEpg.trim() || undefined,
+            xtreamHost: gMode === "xtream" ? gHost : undefined,
+            xtreamUser: gMode === "xtream" ? gUser : undefined,
+            xtreamPass: gMode === "xtream" ? gPass : undefined,
+          }),
+        });
+      }
       const json = (await res.json()) as {
         message?: string;
         error?: string;
@@ -494,6 +517,7 @@ export default function PlatformAdminPage() {
       }
       if (json.overview) setData((prev) => ({ ...prev, ...json.overview! }));
       setGName("");
+      setGFile(null);
       setGUrl("");
       setGText("");
       setGEpg("");
@@ -615,7 +639,7 @@ export default function PlatformAdminPage() {
               { id: "users", label: `Usuários (${m.totalUsers})` },
               {
                 id: "catalog",
-                label: `Catálogo Global (${data.globalPlaylists?.length ?? 0})`,
+                label: `Catálogo & M3U8 (${data.globalPlaylists?.length ?? 0})`,
               },
               { id: "create", label: "+ Novo Usuário" },
               {
@@ -980,8 +1004,9 @@ export default function PlatformAdminPage() {
                 <h2 className="text-xl font-bold text-white">
                   Publicar Fonte no Catálogo Global
                 </h2>
-                <div className="flex gap-1 rounded-full bg-canvas p-1">
+                <div className="no-scrollbar flex max-w-full gap-1 overflow-x-auto rounded-full bg-canvas p-1">
                   {[
+                    { id: "m3u_file", label: "Arquivo .m3u8" },
                     { id: "m3u_url", label: "URL M3U8" },
                     { id: "xtream", label: "Xtream Codes" },
                     { id: "m3u_text", label: "Texto M3U" },
@@ -990,9 +1015,11 @@ export default function PlatformAdminPage() {
                       key={item.id}
                       type="button"
                       onClick={() =>
-                        setGMode(item.id as "m3u_url" | "m3u_text" | "xtream")
+                        setGMode(
+                          item.id as "m3u_file" | "m3u_url" | "m3u_text" | "xtream"
+                        )
                       }
-                      className={`h-10 rounded-full px-3.5 text-xs font-semibold transition ${
+                      className={`h-10 shrink-0 rounded-full px-3.5 text-xs font-semibold transition ${
                         gMode === item.id
                           ? "bg-raised text-white"
                           : "text-muted hover:text-white"
@@ -1063,6 +1090,39 @@ export default function PlatformAdminPage() {
                     className="h-11 w-full rounded-xl border border-line bg-canvas px-4 text-sm text-white placeholder:text-muted focus:border-white focus:outline-none"
                   />
                 </div>
+
+                {gMode === "m3u_file" && (
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-soft">
+                      Enviar arquivo .m3u ou .m3u8 do computador
+                    </label>
+                    <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-line bg-canvas px-4 py-8 text-center transition hover:border-white/50 hover:bg-raised/40">
+                      <FileUp className="h-7 w-7 text-lamp" />
+                      <span className="mt-2.5 text-sm font-semibold text-white">
+                        {gFile
+                          ? gFile.name
+                          : "Clique para selecionar seu arquivo .m3u8 ou .m3u"}
+                      </span>
+                      <span className="mt-1 text-xs text-muted">
+                        {gFile
+                          ? `${(gFile.size / (1024 * 1024)).toFixed(2)} MB pronto para importar`
+                          : "Suporta canais ao vivo e títulos VOD no mesmo arquivo"}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".m3u,.m3u8,.txt"
+                        onChange={(e) => {
+                          const picked = e.target.files?.[0] ?? null;
+                          setGFile(picked);
+                          if (picked && !gName) {
+                            setGName(picked.name.replace(/\.(m3u8?|txt)$/i, ""));
+                          }
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+                )}
 
                 {gMode === "m3u_url" && (
                   <div>
