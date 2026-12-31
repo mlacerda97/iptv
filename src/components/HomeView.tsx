@@ -174,9 +174,28 @@ export function HomeView({
 
   const continueWatching = vodItems.filter((v) => (v.continueWatchingProgress ?? 0) > 0);
   const myList = vodItems.filter((v) => myListIds.includes(v.id));
-  const topRated = [...vodItems].sort((a, b) => Number(b.score) - Number(a.score)).slice(0, 10);
   const movies = vodItems.filter((v) => v.type === "movie");
   const series = vodItems.filter((v) => v.type === "series");
+  const topMovies = [...movies]
+    .sort((a, b) => Number(b.score) - Number(a.score))
+    .slice(0, 10);
+  const topSeries = [...series]
+    .sort((a, b) => Number(b.score) - Number(a.score))
+    .slice(0, 10);
+  const recentAdditions = [...vodItems]
+    .sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0))
+    .slice(0, 12);
+  const collections = useMemo(() => {
+    const unique = Array.from(
+      new Set(vodItems.map((v) => v.collection).filter((c): c is string => Boolean(c)))
+    );
+    return ["Todas", ...unique];
+  }, [vodItems]);
+  const [selectedCollection, setSelectedCollection] = useState("Todas");
+  const collectionItems =
+    selectedCollection === "Todas"
+      ? recentAdditions
+      : vodItems.filter((v) => v.collection === selectedCollection);
   const inList = hero ? myListIds.includes(hero.id) : false;
   const posterWidth = "w-[8.75rem] sm:w-[11.5rem]";
 
@@ -293,21 +312,85 @@ export function HomeView({
           </Rail>
         )}
 
-        <Rail title="Mais bem avaliados">
-          {topRated.map((item, i) => (
-            <div key={item.id} className="flex items-end">
-              <span
-                aria-hidden="true"
-                className={`rank-numeral -mr-4 select-none text-[9rem] font-black leading-[0.74] tracking-[-0.08em] sm:-mr-5 sm:text-[12rem] ${
-                  i === 9 ? "tracking-[-0.14em]" : ""
-                }`}
-              >
-                {i + 1}
-              </span>
-              <PosterCard item={item} onSelect={onSelectVodDetail} className={`relative ${posterWidth}`} />
+        {collections.length > 1 && (
+          <section className="space-y-4">
+            <div className="px-[var(--gutter)]">
+              <h2 className="text-xl font-bold tracking-[-0.01em] sm:text-2xl">
+                Novidades & Coleções
+              </h2>
+              <div className="no-scrollbar -mx-[var(--gutter)] mt-3 flex gap-2 overflow-x-auto px-[var(--gutter)] py-1">
+                {collections.map((col) => (
+                  <button
+                    key={col}
+                    onClick={() => setSelectedCollection(col)}
+                    aria-pressed={selectedCollection === col}
+                    className={`inline-flex h-11 shrink-0 items-center rounded-full px-4 text-sm font-semibold transition-colors ${
+                      selectedCollection === col
+                        ? "bg-white text-black"
+                        : "bg-raised text-soft hover:bg-line hover:text-white"
+                    }`}
+                  >
+                    {col === "Todas" ? "Atualizados recentemente" : col}
+                  </button>
+                ))}
+              </div>
             </div>
-          ))}
-        </Rail>
+            <div className="rail">
+              {collectionItems.map((item) => (
+                <PosterCard
+                  key={item.id}
+                  item={item}
+                  onSelect={onSelectVodDetail}
+                  className={posterWidth}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {topMovies.length > 0 && (
+          <Rail title="Top 10 Filmes">
+            {topMovies.map((item, i) => (
+              <div key={item.id} className="flex items-end">
+                <span
+                  aria-hidden="true"
+                  className={`rank-numeral -mr-4 select-none text-[9rem] font-black leading-[0.74] tracking-[-0.08em] sm:-mr-5 sm:text-[12rem] ${
+                    i === 9 ? "tracking-[-0.14em]" : ""
+                  }`}
+                >
+                  {i + 1}
+                </span>
+                <PosterCard
+                  item={item}
+                  onSelect={onSelectVodDetail}
+                  className={`relative ${posterWidth}`}
+                />
+              </div>
+            ))}
+          </Rail>
+        )}
+
+        {topSeries.length > 0 && (
+          <Rail title="Top 10 Séries">
+            {topSeries.map((item, i) => (
+              <div key={item.id} className="flex items-end">
+                <span
+                  aria-hidden="true"
+                  className={`rank-numeral -mr-4 select-none text-[9rem] font-black leading-[0.74] tracking-[-0.08em] sm:-mr-5 sm:text-[12rem] ${
+                    i === 9 ? "tracking-[-0.14em]" : ""
+                  }`}
+                >
+                  {i + 1}
+                </span>
+                <PosterCard
+                  item={item}
+                  onSelect={onSelectVodDetail}
+                  className={`relative ${posterWidth}`}
+                />
+              </div>
+            ))}
+          </Rail>
+        )}
 
         {myList.length > 0 && (
           <Rail title="Minha lista">

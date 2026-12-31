@@ -88,6 +88,7 @@ function initSchema(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS playlists (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL DEFAULT '${DEMO_USER_ID}',
+      is_global INTEGER NOT NULL DEFAULT 0,
       name TEXT NOT NULL,
       type TEXT NOT NULL,
       source_label TEXT NOT NULL,
@@ -136,6 +137,8 @@ function initSchema(db: DatabaseSync) {
       score TEXT NOT NULL,
       duration TEXT NOT NULL,
       genres_json TEXT NOT NULL,
+      collection_tag TEXT,
+      added_at INTEGER,
       quality_badges_json TEXT NOT NULL,
       stream_url TEXT NOT NULL,
       poster_url TEXT,
@@ -191,6 +194,11 @@ function initSchema(db: DatabaseSync) {
       PRIMARY KEY (user_id, media_key)
     );
 
+    CREATE TABLE IF NOT EXISTS platform_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS devices (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL DEFAULT '${DEMO_USER_ID}',
@@ -226,11 +234,39 @@ function initSchema(db: DatabaseSync) {
       `ALTER TABLE playlists ADD COLUMN user_id TEXT NOT NULL DEFAULT '${DEMO_USER_ID}'`
     );
   }
+  if (!hasColumn(db, "playlists", "is_global")) {
+    db.exec("ALTER TABLE playlists ADD COLUMN is_global INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!hasColumn(db, "vod_items", "collection_tag")) {
+    db.exec("ALTER TABLE vod_items ADD COLUMN collection_tag TEXT");
+  }
+  if (!hasColumn(db, "vod_items", "added_at")) {
+    db.exec("ALTER TABLE vod_items ADD COLUMN added_at INTEGER");
+  }
   if (!hasColumn(db, "devices", "user_id")) {
     db.exec(
       `ALTER TABLE devices ADD COLUMN user_id TEXT NOT NULL DEFAULT '${DEMO_USER_ID}'`
     );
   }
+
+  // Configurações padrão da plataforma (Catálogo Pronto + Atualização Diária ativada)
+  const insertSetting = db.prepare(
+    "INSERT OR IGNORE INTO platform_settings (key, value) VALUES (?, ?)"
+  );
+  insertSetting.run("allow_user_playlists", "0");
+  insertSetting.run("daily_sync_enabled", "1");
+  insertSetting.run("daily_sync_hour", "04:00");
+  insertSetting.run("last_daily_sync_at", "");
+
+  // Backfill de coleções nos itens demo já existentes no banco
+  const nowTs = Date.now();
+  INITIAL_VOD_ITEMS.forEach((v, idx) => {
+    if (v.collection) {
+      db.prepare(
+        "UPDATE vod_items SET collection_tag = COALESCE(collection_tag, ?), added_at = COALESCE(added_at, ?) WHERE title = ?"
+      ).run(v.collection, nowTs - idx * 3600 * 1000, v.title);
+    }
+  });
 
   // Garante usuário demo padrão (admin local para testes imediatos do painel /admin)
   db.prepare(`
@@ -371,9 +407,9 @@ export function seedDemoCatalogForUser(db: DatabaseSync, userId: string) {
   const insertVod = db.prepare(`
     INSERT INTO vod_items (
       id, playlist_id, type, title, subtitle, synopsis, year, rating, score,
-      duration, genres_json, quality_badges_json, stream_url, poster_url, xtream_series_id,
+      duration, genres_json, collection_tag, added_at, quality_badges_json, stream_url, poster_url, xtream_series_id,
       accent_from, accent_to, accent_glow, tagline, featured, seasons, episodes_json, sort_order
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const insertHistory = db.prepare(`
@@ -396,6 +432,8 @@ export function seedDemoCatalogForUser(db: DatabaseSync, userId: string) {
       v.score,
       v.duration,
       JSON.stringify(v.genres),
+      v.collection ?? v.genres[0] ?? "Catálogo Geral",
+      now - idx * 3600 * 1000,
       JSON.stringify(v.qualityBadges),
       v.streamUrl,
       v.posterUrl ?? null,
@@ -696,6 +734,7 @@ export function confirmPairingRequest(params: {
 export interface StoredPlaylistRow {
   id: string;
   user_id: string;
+  is_global: number;
   name: string;
   type: "m3u_url" | "m3u_file" | "xtream" | "demo";
   source_label: string;
@@ -719,8 +758,63 @@ export function getPlaylistRowById(
 ): StoredPlaylistRow | undefined {
   const db = getDb();
   return db
-    .prepare("SELECT * FROM playlists WHERE id = ? AND user_id = ?")
+    .prepare("SELECT * FROM playlists WHERE id = ? AND (user_id = ? OR is_global = 1)")
     .get(id, userId) as StoredPlaylistRow | undefined;
+}
+
+export interface PlatformSettings {
+  allowUserPlaylists: boolean;
+  dailySyncEnabled: boolean;
+  dailySyncHour: string;
+  lastDailySyncAt: string;
+}
+
+export function getPlatformSettings(): PlatformSettings {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT key, value FROM platform_settings")
+    .all() as unknown as Array<{ key: string; value: string }>;
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  return {
+    allowUserPlaylists: map.get("allow_user_playlists") === "1",
+    dailySyncEnabled: map.get("daily_sync_enabled") !== "0",
+    dailySyncHour: map.get("daily_sync_hour") || "04:00",
+    lastDailySyncAt: map.get("last_daily_sync_at") || "",
+  };
+}
+
+export function updatePlatformSettings(partial: Partial<PlatformSettings>) {
+  const db = getDb();
+  const upsert = db.prepare(
+    "INSERT OR REPLACE INTO platform_settings (key, value) VALUES (?, ?)"
+  );
+  if (typeof partial.allowUserPlaylists === "boolean") {
+    upsert.run("allow_user_playlists", partial.allowUserPlaylists ? "1" : "0");
+  }
+  if (typeof partial.dailySyncEnabled === "boolean") {
+    upsert.run("daily_sync_enabled", partial.dailySyncEnabled ? "1" : "0");
+  }
+  if (typeof partial.dailySyncHour === "string" && partial.dailySyncHour.trim()) {
+    upsert.run("daily_sync_hour", partial.dailySyncHour.trim());
+  }
+  if (typeof partial.lastDailySyncAt === "string") {
+    upsert.run("last_daily_sync_at", partial.lastDailySyncAt);
+  }
+  return getPlatformSettings();
+}
+
+export function getAllRemoteGlobalPlaylists(): StoredPlaylistRow[] {
+  const db = getDb();
+  return db
+    .prepare(
+      "SELECT * FROM playlists WHERE is_global = 1 AND type IN ('m3u_url', 'xtream') ORDER BY created_at DESC"
+    )
+    .all() as unknown as StoredPlaylistRow[];
+}
+
+export function deleteGlobalPlaylistById(playlistId: string) {
+  const db = getDb();
+  db.prepare("DELETE FROM playlists WHERE id = ? AND is_global = 1").run(playlistId);
 }
 
 function formatClock(ts: number): string {
@@ -837,6 +931,8 @@ interface VodDbRow {
   score: string;
   duration: string;
   genres_json: string;
+  collection_tag: string | null;
+  added_at: number | null;
   quality_badges_json: string;
   stream_url: string;
   poster_url: string | null;
@@ -890,6 +986,8 @@ function mapVodRow(
     score: v.score,
     duration: v.duration,
     genres: JSON.parse(v.genres_json),
+    collection: v.collection_tag ?? undefined,
+    addedAt: v.added_at ?? undefined,
     qualityBadges: JSON.parse(v.quality_badges_json),
     streamUrl: v.stream_url,
     posterUrl: v.poster_url ?? undefined,
@@ -987,7 +1085,7 @@ export function queryCatalog(
       .all(userId) as unknown as Array<{ category: string }>;
     const hiddenSet = new Set(hiddenRows.map((h) => h.category));
 
-    const where: string[] = ["p.user_id = ?"];
+    const where: string[] = ["(p.user_id = ? OR p.is_global = 1)"];
     const args: Array<string | number> = [userId];
 
     if (params.category && params.category !== "Todos" && params.category !== "Favoritos") {
@@ -1054,7 +1152,7 @@ export function queryCatalog(
   }>;
   const historyMap = new Map(historyRows.map((h) => [h.media_key, h]));
 
-  const where: string[] = ["p.user_id = ?", "v.type = ?"];
+  const where: string[] = ["(p.user_id = ? OR p.is_global = 1)", "v.type = ?"];
   const args: Array<string | number> = [userId, params.type];
 
   if (params.category && params.category !== "Todos") {
@@ -1108,7 +1206,9 @@ export function getBootstrapData(userId: string = DEMO_USER_ID) {
   const user = getUserById(userId);
 
   const playlistRows = db
-    .prepare("SELECT * FROM playlists WHERE user_id = ? ORDER BY created_at DESC")
+    .prepare(
+      "SELECT * FROM playlists WHERE (user_id = ? OR is_global = 1) ORDER BY is_global DESC, created_at DESC"
+    )
     .all(userId) as unknown as StoredPlaylistRow[];
 
   const playlists: PlaylistSource[] = playlistRows.map((p) => ({
@@ -1123,6 +1223,7 @@ export function getBootstrapData(userId: string = DEMO_USER_ID) {
     lastSyncedAt: p.last_synced_at,
     autoRefreshHours: p.auto_refresh_hours,
     accountInfo: p.account_info ?? undefined,
+    isGlobal: p.is_global === 1,
   }));
 
   const favRows = db
@@ -1154,7 +1255,7 @@ export function getBootstrapData(userId: string = DEMO_USER_ID) {
       .prepare(
         `SELECT COUNT(*) as count FROM channels c
          INNER JOIN playlists p ON p.id = c.playlist_id
-         WHERE p.user_id = ?`
+         WHERE (p.user_id = ? OR p.is_global = 1)`
       )
       .get(userId) as { count: number }
   ).count;
@@ -1164,7 +1265,7 @@ export function getBootstrapData(userId: string = DEMO_USER_ID) {
       .prepare(
         `SELECT COUNT(*) as count FROM vod_items v
          INNER JOIN playlists p ON p.id = v.playlist_id
-         WHERE p.user_id = ?`
+         WHERE (p.user_id = ? OR p.is_global = 1)`
       )
       .get(userId) as { count: number }
   ).count;
@@ -1173,7 +1274,7 @@ export function getBootstrapData(userId: string = DEMO_USER_ID) {
     .prepare(
       `SELECT c.category as name, COUNT(*) as count FROM channels c
        INNER JOIN playlists p ON p.id = c.playlist_id
-       WHERE p.user_id = ?
+       WHERE (p.user_id = ? OR p.is_global = 1)
        GROUP BY c.category
        ORDER BY count DESC`
     )
@@ -1183,8 +1284,8 @@ export function getBootstrapData(userId: string = DEMO_USER_ID) {
     .prepare(
       `SELECT c.* FROM channels c
        INNER JOIN playlists p ON p.id = c.playlist_id
-       WHERE p.user_id = ?
-       ORDER BY p.created_at DESC, c.sort_order ASC
+       WHERE (p.user_id = ? OR p.is_global = 1)
+       ORDER BY p.is_global DESC, p.created_at DESC, c.sort_order ASC
        LIMIT 400`
     )
     .all(userId) as unknown as ChannelDbRow[];
@@ -1198,8 +1299,8 @@ export function getBootstrapData(userId: string = DEMO_USER_ID) {
     .prepare(
       `SELECT v.* FROM vod_items v
        INNER JOIN playlists p ON p.id = v.playlist_id
-       WHERE p.user_id = ?
-       ORDER BY v.featured DESC, p.created_at DESC, v.sort_order ASC
+       WHERE (p.user_id = ? OR p.is_global = 1)
+       ORDER BY v.featured DESC, p.is_global DESC, p.created_at DESC, v.sort_order ASC
        LIMIT 200`
     )
     .all(userId) as unknown as VodDbRow[];
@@ -1267,12 +1368,14 @@ export function getBootstrapData(userId: string = DEMO_USER_ID) {
       epg: getEpgStats(),
     },
     categorySummary,
+    platformSettings: getPlatformSettings(),
   };
 }
 
 export function saveImportedPlaylist(params: {
   id: string;
   userId: string;
+  isGlobal?: boolean;
   name: string;
   type: "m3u_url" | "m3u_file" | "xtream";
   sourceLabel: string;
@@ -1296,12 +1399,13 @@ export function saveImportedPlaylist(params: {
   try {
     db.prepare(`
       INSERT OR REPLACE INTO playlists (
-        id, user_id, name, type, source_label, source_url, xtream_host, xtream_user, xtream_pass_enc,
+        id, user_id, is_global, name, type, source_label, source_url, xtream_host, xtream_user, xtream_pass_enc,
         epg_url, channel_count, vod_count, status, last_synced_at, auto_refresh_hours, account_info, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 12, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 12, ?, ?)
     `).run(
       params.id,
       params.userId,
+      params.isGlobal ? 1 : 0,
       params.name,
       params.type,
       params.sourceLabel,
@@ -1350,9 +1454,9 @@ export function saveImportedPlaylist(params: {
     const insertVod = db.prepare(`
       INSERT INTO vod_items (
         id, playlist_id, type, title, subtitle, synopsis, year, rating, score,
-        duration, genres_json, quality_badges_json, stream_url, poster_url, xtream_series_id,
+        duration, genres_json, collection_tag, added_at, quality_badges_json, stream_url, poster_url, xtream_series_id,
         accent_from, accent_to, accent_glow, tagline, featured, seasons, episodes_json, sort_order
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     params.vodItems.forEach((v, idx) => {
@@ -1368,6 +1472,8 @@ export function saveImportedPlaylist(params: {
         v.score,
         v.duration,
         JSON.stringify(v.genres),
+        v.collection ?? v.genres[0] ?? "Catálogo Geral",
+        v.addedAt ?? now,
         JSON.stringify(v.qualityBadges),
         v.streamUrl,
         v.posterUrl ?? null,
@@ -1747,6 +1853,25 @@ export function getPlatformAdminOverview() {
     ipMasked: d.ip_masked,
   }));
 
+  const globalPlaylistRows = db
+    .prepare("SELECT * FROM playlists WHERE is_global = 1 ORDER BY created_at DESC")
+    .all() as unknown as StoredPlaylistRow[];
+
+  const globalPlaylists: PlaylistSource[] = globalPlaylistRows.map((p) => ({
+    id: p.id,
+    name: p.name,
+    type: p.type,
+    sourceLabel: p.source_label,
+    epgUrl: p.epg_url ?? undefined,
+    channelCount: p.channel_count,
+    vodCount: p.vod_count,
+    status: p.status,
+    lastSyncedAt: p.last_synced_at,
+    autoRefreshHours: p.auto_refresh_hours,
+    accountInfo: p.account_info ?? undefined,
+    isGlobal: true,
+  }));
+
   return {
     metrics: {
       totalUsers,
@@ -1763,6 +1888,8 @@ export function getPlatformAdminOverview() {
     users,
     sessions,
     globalDevices,
+    globalPlaylists,
+    settings: getPlatformSettings(),
   };
 }
 

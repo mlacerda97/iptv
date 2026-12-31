@@ -43,6 +43,7 @@ export interface EpgSyncPayload {
 }
 
 interface AdminPanelViewProps {
+  canManageOwnPlaylists?: boolean;
   playlists: PlaylistSource[];
   channels: LiveChannel[];
   categorySummary: Array<{ name: string; count: number }>;
@@ -63,6 +64,7 @@ interface AdminPanelViewProps {
 }
 
 export function AdminPanelView({
+  canManageOwnPlaylists = true,
   playlists,
   channels,
   categorySummary,
@@ -81,7 +83,7 @@ export function AdminPanelView({
 }: AdminPanelViewProps) {
   const [activeTab, setActiveTab] = useState<
     "playlists" | "epg" | "categories" | "devices"
-  >("playlists");
+  >(canManageOwnPlaylists ? "playlists" : "devices");
 
   // EPG XMLTV state
   const [epgUrlInput, setEpgUrlInput] = useState("");
@@ -226,20 +228,26 @@ export function AdminPanelView({
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div>
           <h1 className="text-3xl font-extrabold tracking-[-0.02em] sm:text-4xl">
-            Listas e dispositivos
+            {canManageOwnPlaylists ? "Listas e dispositivos" : "Minha TV e preferências"}
           </h1>
           <p className="mt-1.5 max-w-2xl text-sm text-soft">
-            Importe URLs M3U/M3U8 ou servidores Xtream Codes direto pelo backend (sem bloqueio CORS), organize categorias e pareie sua TV — tudo salvo em SQLite.
+            {canManageOwnPlaylists
+              ? "Importe URLs M3U/M3U8 ou servidores Xtream Codes direto pelo backend (sem bloqueio CORS), organize categorias e pareie sua TV — tudo salvo em SQLite."
+              : "Seu catálogo de canais ao vivo, filmes e séries é atualizado automaticamente pela plataforma. Conecte sua TV/Chromecast ou organize suas categorias aqui."}
           </p>
         </div>
 
         {/* Sub-navegação */}
         <div className="no-scrollbar flex max-w-full gap-1 overflow-x-auto rounded-full bg-surface p-1">
           {[
-            { id: "playlists", label: "Listas M3U / Xtream" },
-            { id: "epg", label: "Guia EPG (XMLTV)" },
-            { id: "categories", label: "Organizar Categorias" },
+            ...(canManageOwnPlaylists
+              ? [
+                  { id: "playlists", label: "Listas M3U / Xtream" },
+                  { id: "epg", label: "Guia EPG (XMLTV)" },
+                ]
+              : []),
             { id: "devices", label: "Parear TV & Devices" },
+            { id: "categories", label: "Organizar Categorias" },
           ].map((tab) => (
             <button
               key={tab.id}

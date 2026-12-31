@@ -237,6 +237,8 @@ export async function syncXtreamServer(params: {
       score,
       duration: "Filme VOD",
       genres: [genre],
+      collection: genre,
+      addedAt: m.added && /^\d+$/.test(m.added) ? Number(m.added) * 1000 : Date.now(),
       qualityBadges: [/4k|uhd/i.test(m.name || "") ? "4K UHD" : "Full HD", ext.toUpperCase()],
       streamUrl: `${host}/movie/${encodeURIComponent(
         params.username
@@ -274,6 +276,8 @@ export async function syncXtreamServer(params: {
         score,
         duration: "Série VOD",
         genres: [genre],
+        collection: seriesCatMap.get(String(sr.category_id ?? "")) || genre,
+        addedAt: Date.now(),
         qualityBadges: ["Full HD", "Xtream"],
         streamUrl: "",
         posterUrl: sr.cover || undefined,

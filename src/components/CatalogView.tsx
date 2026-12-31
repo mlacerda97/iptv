@@ -33,6 +33,7 @@ export function CatalogView({
   onPlayVod,
 }: CatalogViewProps) {
   const [selectedGenre, setSelectedGenre] = useState("Todos");
+  const [selectedCollection, setSelectedCollection] = useState("Todas");
   const [onlyMyList, setOnlyMyList] = useState(false);
   const [remoteLimit, setRemoteLimit] = useState(120);
   const [remoteItems, setRemoteItems] = useState<VodItem[] | null>(null);
@@ -83,15 +84,37 @@ export function CatalogView({
     return ["Todos", ...Array.from(all)];
   }, [filteredByType]);
 
-  // Ao trocar entre Filmes e Séries, o gênero escolhido pode não existir
+  const collections = useMemo(() => {
+    const all = new Set<string>();
+    filteredByType.forEach((item) => {
+      if (item.collection) all.add(item.collection);
+    });
+    return ["Todas", ...Array.from(all)];
+  }, [filteredByType]);
+
+  const topTen = useMemo(
+    () =>
+      [...filteredByType]
+        .sort((a, b) => Number(b.score) - Number(a.score))
+        .slice(0, 10),
+    [filteredByType]
+  );
+
+  // Ao trocar entre Filmes e Séries, o gênero ou coleção escolhido pode não existir
   const genre = genres.includes(selectedGenre) ? selectedGenre : "Todos";
+  const collection = collections.includes(selectedCollection)
+    ? selectedCollection
+    : "Todas";
 
   const visibleItems =
     needsServerQuery && remoteItems !== null
-      ? remoteItems
+      ? remoteItems.filter(
+          (item) => collection === "Todas" || item.collection === collection
+        )
       : filteredByType.filter(
           (item) =>
             (genre === "Todos" || item.genres.includes(genre)) &&
+            (collection === "Todas" || item.collection === collection) &&
             (!onlyMyList || myListIds.includes(item.id))
         );
 
@@ -127,12 +150,59 @@ export function CatalogView({
         </section>
       )}
 
+      {topTen.length > 0 && (
+        <section className="mb-10">
+          <h2 className="mb-3 px-[var(--gutter)] text-xl font-bold tracking-[-0.01em] sm:text-2xl">
+            {mode === "movie" ? "Top 10 Filmes" : "Top 10 Séries"}
+          </h2>
+          <div className="rail">
+            {topTen.map((item, i) => (
+              <div key={item.id} className="flex items-end">
+                <span
+                  aria-hidden="true"
+                  className={`rank-numeral -mr-4 select-none text-[8.5rem] font-black leading-[0.74] tracking-[-0.08em] sm:-mr-5 sm:text-[11rem] ${
+                    i === 9 ? "tracking-[-0.14em]" : ""
+                  }`}
+                >
+                  {i + 1}
+                </span>
+                <PosterCard
+                  item={item}
+                  onSelect={onSelectDetail}
+                  className="relative w-[8.75rem] sm:w-[11.5rem]"
+                />
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <div className="px-[var(--gutter)]">
         <h2 className="text-2xl font-bold tracking-[-0.01em]">
           {mode === "movie" ? "Todos os filmes" : "Todas as séries"}
         </h2>
 
-        <div className="no-scrollbar -mx-[var(--gutter)] mt-3 flex gap-2 overflow-x-auto px-[var(--gutter)] py-2">
+        {/* Filtro por Coleção / Hub */}
+        {collections.length > 1 && (
+          <div className="no-scrollbar -mx-[var(--gutter)] mt-3 flex gap-2 overflow-x-auto px-[var(--gutter)] py-1">
+            {collections.map((c) => (
+              <button
+                key={c}
+                onClick={() => setSelectedCollection(c)}
+                aria-pressed={collection === c}
+                className={`inline-flex h-11 shrink-0 items-center rounded-full px-4 text-sm font-semibold transition-colors ${
+                  collection === c
+                    ? "bg-lamp text-black"
+                    : "bg-surface text-soft hover:bg-raised hover:text-white"
+                }`}
+              >
+                {c === "Todas" ? "Todas as coleções" : c}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="no-scrollbar -mx-[var(--gutter)] mt-2 flex gap-2 overflow-x-auto px-[var(--gutter)] py-2">
           <button
             onClick={() => setOnlyMyList((v) => !v)}
             aria-pressed={onlyMyList}
@@ -160,6 +230,7 @@ export function CatalogView({
             <button
               onClick={() => {
                 setSelectedGenre("Todos");
+                setSelectedCollection("Todas");
                 setOnlyMyList(false);
               }}
               className={secondaryButton}

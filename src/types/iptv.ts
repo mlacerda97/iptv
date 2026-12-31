@@ -50,6 +50,8 @@ export interface VodItem {
   score: string;
   duration: string;
   genres: string[];
+  collection?: string;
+  addedAt?: number;
   qualityBadges: string[];
   streamUrl: string;
   posterUrl?: string;
@@ -79,6 +81,7 @@ export interface PlaylistSource {
   lastSyncedAt: string;
   autoRefreshHours: number;
   accountInfo?: string;
+  isGlobal?: boolean;
 }
 
 export interface CategorySetting {

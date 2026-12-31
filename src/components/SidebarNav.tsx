@@ -23,6 +23,7 @@ interface SidebarNavProps {
   onToggleTvMode: () => void;
   userName?: string;
   isAdmin?: boolean;
+  allowUserPlaylists?: boolean;
   onLogout?: () => void;
 }
 
@@ -48,6 +49,7 @@ export function SidebarNav({
   onToggleTvMode,
   userName,
   isAdmin = false,
+  allowUserPlaylists = false,
   onLogout,
 }: SidebarNavProps) {
   const [scrolled, setScrolled] = useState(false);
@@ -121,7 +123,9 @@ export function SidebarNav({
             className={iconButton(activeSection === "admin")}
           >
             <ListVideo className="h-5 w-5" />
-            <span className="max-lg:sr-only">Minhas listas</span>
+            <span className="max-lg:sr-only">
+              {isAdmin || allowUserPlaylists ? "Minhas listas" : "Minha TV"}
+            </span>
           </button>
           {isAdmin && (
             <Link

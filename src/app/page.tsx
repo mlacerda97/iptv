@@ -53,6 +53,12 @@ interface BootstrapResponse {
     epg: { totalPrograms: number; distinctChannels: number };
   };
   categorySummary?: Array<{ name: string; count: number }>;
+  platformSettings?: {
+    allowUserPlaylists: boolean;
+    dailySyncEnabled: boolean;
+    dailySyncHour: string;
+    lastDailySyncAt: string;
+  };
 }
 
 export default function LuminaTvApp() {
@@ -81,6 +87,7 @@ export default function LuminaTvApp() {
   const [categorySummary, setCategorySummary] = useState<
     Array<{ name: string; count: number }>
   >([]);
+  const [allowUserPlaylists, setAllowUserPlaylists] = useState(false);
 
   const [favoriteChannelIds, setFavoriteChannelIds] = useState<string[]>(
     INITIAL_CHANNELS.filter((c) => c.isFavorite).map((c) => c.id)
@@ -104,6 +111,9 @@ export default function LuminaTvApp() {
     setDevices(data.devices);
     if (data.totals) setTotals(data.totals);
     if (data.categorySummary) setCategorySummary(data.categorySummary);
+    if (data.platformSettings) {
+      setAllowUserPlaylists(data.platformSettings.allowUserPlaylists);
+    }
     setAuthState("authenticated");
   }, []);
 
@@ -451,6 +461,7 @@ export default function LuminaTvApp() {
         onToggleTvMode={() => setTvMode((t) => !t)}
         userName={currentUser?.name}
         isAdmin={currentUser?.role === "admin"}
+        allowUserPlaylists={allowUserPlaylists}
         onLogout={() => void handleLogout()}
       />
 
@@ -521,6 +532,9 @@ export default function LuminaTvApp() {
 
           {section === "admin" && (
             <AdminPanelView
+              canManageOwnPlaylists={
+                currentUser?.role === "admin" || allowUserPlaylists
+              }
               playlists={playlists}
               channels={channels}
               categorySummary={categorySummary}

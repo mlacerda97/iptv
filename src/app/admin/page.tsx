@@ -79,12 +79,32 @@ interface AdminGlobalDevice {
   ipMasked: string;
 }
 
+interface GlobalPlaylistItem {
+  id: string;
+  name: string;
+  type: string;
+  sourceLabel: string;
+  channelCount: number;
+  vodCount: number;
+  lastSyncedAt: string;
+  accountInfo?: string;
+}
+
+interface PlatformSettings {
+  allowUserPlaylists: boolean;
+  dailySyncEnabled: boolean;
+  dailySyncHour: string;
+  lastDailySyncAt: string;
+}
+
 interface OverviewPayload {
   admin?: { id: string; name: string; email: string };
   metrics: AdminMetrics;
   users: AdminUser[];
   sessions: AdminSession[];
   globalDevices: AdminGlobalDevice[];
+  globalPlaylists?: GlobalPlaylistItem[];
+  settings?: PlatformSettings;
 }
 
 function formatDate(ts: number) {
@@ -100,7 +120,19 @@ export default function PlatformAdminPage() {
   const [deniedMsg, setDeniedMsg] = useState<string | null>(null);
   const [data, setData] = useState<OverviewPayload | null>(null);
 
-  const [tab, setTab] = useState<"users" | "create" | "sessions">("users");
+  const [tab, setTab] = useState<"users" | "catalog" | "create" | "sessions">("users");
+
+  // Catálogo Global & Sync Diário state
+  const [gMode, setGMode] = useState<"m3u_url" | "m3u_text" | "xtream">("m3u_url");
+  const [gName, setGName] = useState("");
+  const [gUrl, setGUrl] = useState("");
+  const [gText, setGText] = useState("");
+  const [gEpg, setGEpg] = useState("");
+  const [gHost, setGHost] = useState("");
+  const [gUser, setGUser] = useState("");
+  const [gPass, setGPass] = useState("");
+  const [gBusy, setGBusy] = useState(false);
+  const [syncingAll, setSyncingAll] = useState(false);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<"all" | "active" | "suspended" | "admin">(
     "all"
@@ -360,6 +392,114 @@ export default function PlatformAdminPage() {
     }
   };
 
+  const handleUpdateSettings = async (patch: Partial<PlatformSettings>) => {
+    setFeedback(null);
+    const res = await fetch("/api/admin/catalog", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "settings", ...patch }),
+    });
+    const json = (await res.json()) as {
+      message?: string;
+      error?: string;
+      overview?: OverviewPayload;
+    };
+    if (res.ok && json.overview) {
+      setData((prev) => ({ ...prev, ...json.overview! }));
+      setFeedback({ type: "ok", msg: json.message || "Configuração salva!" });
+    } else {
+      setFeedback({ type: "err", msg: json.error || "Erro ao salvar." });
+    }
+  };
+
+  const handleRunDailySyncNow = async () => {
+    setSyncingAll(true);
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/admin/catalog", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "sync_all" }),
+      });
+      const json = (await res.json()) as {
+        message?: string;
+        error?: string;
+        overview?: OverviewPayload;
+      };
+      if (res.ok && json.overview) {
+        setData((prev) => ({ ...prev, ...json.overview! }));
+        setFeedback({ type: "ok", msg: json.message || "Sincronização concluída!" });
+      } else {
+        setFeedback({ type: "err", msg: json.error || "Erro na sincronização." });
+      }
+    } finally {
+      setSyncingAll(false);
+    }
+  };
+
+  const handleImportGlobalSource = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/admin/catalog", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "import_global",
+          mode: gMode,
+          name: gName.trim() || undefined,
+          m3uUrl: gMode === "m3u_url" ? gUrl : undefined,
+          m3uContent: gMode === "m3u_text" ? gText : undefined,
+          epgUrl: gEpg.trim() || undefined,
+          xtreamHost: gMode === "xtream" ? gHost : undefined,
+          xtreamUser: gMode === "xtream" ? gUser : undefined,
+          xtreamPass: gMode === "xtream" ? gPass : undefined,
+        }),
+      });
+      const json = (await res.json()) as {
+        message?: string;
+        error?: string;
+        overview?: OverviewPayload;
+      };
+      if (!res.ok) {
+        setFeedback({ type: "err", msg: json.error || "Erro ao publicar fonte global." });
+        return;
+      }
+      if (json.overview) setData((prev) => ({ ...prev, ...json.overview! }));
+      setGName("");
+      setGUrl("");
+      setGText("");
+      setGEpg("");
+      setGHost("");
+      setGUser("");
+      setGPass("");
+      setFeedback({ type: "ok", msg: json.message || "Catálogo global publicado!" });
+    } finally {
+      setGBusy(false);
+    }
+  };
+
+  const handleDeleteGlobalSource = async (playlistId: string) => {
+    setBusyId(playlistId);
+    try {
+      const res = await fetch(
+        `/api/admin/catalog?playlistId=${encodeURIComponent(playlistId)}`,
+        { method: "DELETE" }
+      );
+      const json = (await res.json()) as {
+        message?: string;
+        overview?: OverviewPayload;
+      };
+      if (res.ok && json.overview) {
+        setData((prev) => ({ ...prev, ...json.overview! }));
+        setFeedback({ type: "ok", msg: json.message || "Fonte global removida." });
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-canvas">
@@ -447,6 +587,10 @@ export default function PlatformAdminPage() {
           <div className="no-scrollbar flex max-w-full gap-1 overflow-x-auto rounded-full bg-surface p-1">
             {[
               { id: "users", label: `Usuários (${m.totalUsers})` },
+              {
+                id: "catalog",
+                label: `Catálogo Global (${data.globalPlaylists?.length ?? 0})`,
+              },
               { id: "create", label: "+ Novo Usuário" },
               {
                 id: "sessions",
@@ -455,7 +599,9 @@ export default function PlatformAdminPage() {
             ].map((item) => (
               <button
                 key={item.id}
-                onClick={() => setTab(item.id as "users" | "create" | "sessions")}
+                onClick={() =>
+                  setTab(item.id as "users" | "catalog" | "create" | "sessions")
+                }
                 className={`h-11 shrink-0 rounded-full px-4 text-sm font-semibold transition ${
                   tab === item.id
                     ? "bg-white text-black"
@@ -712,6 +858,282 @@ export default function PlatformAdminPage() {
                   Nenhum usuário encontrado com esses filtros.
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* ABA 1.5: CATÁLOGO GLOBAL & ATUALIZAÇÃO DIÁRIA */}
+        {tab === "catalog" && (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Configurações de Distribuição & Sync Diário */}
+            <div className="space-y-4 lg:col-span-12">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="flex items-center justify-between gap-4 rounded-2xl bg-surface p-5">
+                  <div>
+                    <h3 className="text-base font-bold text-white">
+                      Modo Catálogo Pronto (estilo streaming)
+                    </h3>
+                    <p className="mt-1 text-xs leading-relaxed text-muted">
+                      {data.settings?.allowUserPlaylists
+                        ? "Usuários comuns PODEM importar suas próprias listas M3U/Xtream."
+                        : "Ativo! Usuários comuns entram direto com canais, filmes e séries prontos — sem tela de importar lista."}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() =>
+                      void handleUpdateSettings({
+                        allowUserPlaylists: !data.settings?.allowUserPlaylists,
+                      })
+                    }
+                    className={`h-11 shrink-0 rounded-full px-4 text-xs font-bold transition ${
+                      !data.settings?.allowUserPlaylists
+                        ? "bg-lamp text-black"
+                        : "bg-raised text-soft hover:bg-line"
+                    }`}
+                  >
+                    {!data.settings?.allowUserPlaylists ? "Catálogo Pronto ON" : "Listas Abertas"}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-surface p-5">
+                  <div>
+                    <h3 className="text-base font-bold text-white">
+                      Atualização Diária Automática (24h)
+                    </h3>
+                    <p className="mt-1 text-xs text-muted">
+                      {data.settings?.lastDailySyncAt
+                        ? `Último sync global: ${new Date(
+                            data.settings.lastDailySyncAt
+                          ).toLocaleString("pt-BR")}`
+                        : "Ressincroniza fontes globais remotas e EPG automaticamente todo dia."}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() =>
+                        void handleUpdateSettings({
+                          dailySyncEnabled: !data.settings?.dailySyncEnabled,
+                        })
+                      }
+                      className={`h-11 rounded-full px-3.5 text-xs font-bold transition ${
+                        data.settings?.dailySyncEnabled
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-raised text-muted"
+                      }`}
+                    >
+                      {data.settings?.dailySyncEnabled ? "Auto 24h ON" : "Auto OFF"}
+                    </button>
+                    <button
+                      disabled={syncingAll}
+                      onClick={() => void handleRunDailySyncNow()}
+                      className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-4 text-xs font-bold text-black hover:bg-white/85 disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${syncingAll ? "animate-spin" : ""}`}
+                      />
+                      Atualizar Agora
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Publicar Fonte Global para todos os usuários */}
+            <div className="rounded-2xl bg-surface p-6 lg:col-span-7">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-xl font-bold text-white">
+                  Publicar Fonte no Catálogo Global
+                </h2>
+                <div className="flex gap-1 rounded-full bg-canvas p-1">
+                  {[
+                    { id: "m3u_url", label: "URL M3U8" },
+                    { id: "xtream", label: "Xtream Codes" },
+                    { id: "m3u_text", label: "Texto M3U" },
+                  ].map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() =>
+                        setGMode(item.id as "m3u_url" | "m3u_text" | "xtream")
+                      }
+                      className={`h-10 rounded-full px-3.5 text-xs font-semibold transition ${
+                        gMode === item.id
+                          ? "bg-raised text-white"
+                          : "text-muted hover:text-white"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <p className="mt-1.5 text-xs text-muted">
+                Tudo que você publicar aqui aparece automaticamente pronto para <strong>todos os usuários</strong> da plataforma (TV ao vivo, Top 10 Filmes, Top 10 Séries e Coleções).
+              </p>
+
+              <form onSubmit={handleImportGlobalSource} className="mt-5 space-y-4">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-soft">
+                    Nome do pacote / fonte global
+                  </label>
+                  <input
+                    type="text"
+                    value={gName}
+                    onChange={(e) => setGName(e.target.value)}
+                    placeholder="Ex: Catálogo Oficial Canais Abertos & VOD"
+                    className="h-11 w-full rounded-xl border border-line bg-canvas px-4 text-sm text-white placeholder:text-muted focus:border-white focus:outline-none"
+                  />
+                </div>
+
+                {gMode === "m3u_url" && (
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-soft">
+                      URL M3U / M3U8 (atualizada diariamente pelo servidor)
+                    </label>
+                    <input
+                      type="url"
+                      required
+                      value={gUrl}
+                      onChange={(e) => setGUrl(e.target.value)}
+                      placeholder="https://servidor.exemplo/lista.m3u8"
+                      className="h-11 w-full rounded-xl border border-line bg-canvas px-4 text-sm text-white placeholder:text-muted focus:border-white focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                {gMode === "m3u_text" && (
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-soft">
+                      Conteúdo M3U
+                    </label>
+                    <textarea
+                      rows={5}
+                      required
+                      value={gText}
+                      onChange={(e) => setGText(e.target.value)}
+                      placeholder="#EXTM3U&#10;#EXTINF:-1 group-title=&quot;Cinema&quot;,Canal Exemplo&#10;https://..."
+                      className="w-full rounded-xl border border-line bg-canvas p-3 font-mono text-xs text-white placeholder:text-muted focus:border-white focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                {gMode === "xtream" && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-xs font-medium text-soft">
+                        Host Xtream
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={gHost}
+                        onChange={(e) => setGHost(e.target.value)}
+                        placeholder="http://servidor.exemplo:8080"
+                        className="h-11 w-full rounded-xl border border-line bg-canvas px-4 text-sm text-white placeholder:text-muted focus:border-white focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-soft">
+                        Usuário
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={gUser}
+                        onChange={(e) => setGUser(e.target.value)}
+                        className="h-11 w-full rounded-xl border border-line bg-canvas px-4 text-sm text-white focus:border-white focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-soft">
+                        Senha
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        value={gPass}
+                        onChange={(e) => setGPass(e.target.value)}
+                        className="h-11 w-full rounded-xl border border-line bg-canvas px-4 text-sm text-white focus:border-white focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-soft">
+                    URL EPG XMLTV associada (opcional)
+                  </label>
+                  <input
+                    type="url"
+                    value={gEpg}
+                    onChange={(e) => setGEpg(e.target.value)}
+                    placeholder="https://epg.exemplo/guia.xml.gz"
+                    className="h-11 w-full rounded-xl border border-line bg-canvas px-4 text-sm text-white placeholder:text-muted focus:border-white focus:outline-none"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={gBusy}
+                  className="inline-flex h-12 items-center gap-2 rounded-lg bg-white px-6 text-sm font-bold text-black hover:bg-white/85 disabled:opacity-60"
+                >
+                  {gBusy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ListVideo className="h-4 w-4" />
+                  )}
+                  Publicar para Todos os Usuários
+                </button>
+              </form>
+            </div>
+
+            {/* Fontes Globais Ativas */}
+            <div className="rounded-2xl bg-surface p-6 lg:col-span-5">
+              <h2 className="text-xl font-bold text-white">
+                Fontes Globais Ativas ({data.globalPlaylists?.length ?? 0})
+              </h2>
+              <p className="mt-1 text-xs text-muted">
+                Fontes compartilhadas automaticamente com todas as contas da plataforma.
+              </p>
+
+              <div className="mt-4 space-y-3">
+                {(data.globalPlaylists ?? []).map((pl) => (
+                  <div key={pl.id} className="rounded-xl bg-raised p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-bold text-white">{pl.name}</p>
+                        <p className="mt-0.5 truncate font-mono text-xs text-muted">
+                          {pl.sourceLabel}
+                        </p>
+                        {pl.accountInfo && (
+                          <p className="mt-1 text-xs text-lamp">{pl.accountInfo}</p>
+                        )}
+                      </div>
+                      <button
+                        disabled={busyId === pl.id}
+                        onClick={() => void handleDeleteGlobalSource(pl.id)}
+                        aria-label="Remover fonte global"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-red-500/15 hover:text-red-300"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="mt-3 flex items-center justify-between border-t border-line pt-2.5 text-xs text-muted">
+                      <span>
+                        <strong className="text-white">{pl.channelCount}</strong> canais ·{" "}
+                        <strong className="text-white">{pl.vodCount}</strong> VOD
+                      </span>
+                      <span>{pl.lastSyncedAt}</span>
+                    </div>
+                  </div>
+                ))}
+                {(data.globalPlaylists ?? []).length === 0 && (
+                  <div className="rounded-xl border border-dashed border-line p-6 text-center text-xs text-muted">
+                    Nenhuma fonte global extra publicada ainda (todos os usuários já recebem o catálogo aberto inicial).
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}

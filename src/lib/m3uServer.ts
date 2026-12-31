@@ -63,6 +63,8 @@ export function parseM3UIntoMedia(
           score: "8.2",
           duration: "VOD",
           genres: [entry.category || "Importados"],
+          collection: entry.category || "Catálogo Geral",
+          addedAt: Date.now(),
           qualityBadges: [entry.quality === "4K" ? "4K UHD" : entry.quality],
           streamUrl: entry.streamUrl,
           posterUrl: entry.logoUrl,
