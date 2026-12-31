@@ -972,31 +972,31 @@ export default function PlatformAdminPage() {
                 Tudo que você publicar aqui aparece automaticamente pronto para <strong>todos os usuários</strong> da plataforma (TV ao vivo, Top 10 Filmes, Top 10 Séries e Coleções).
               </p>
 
-              {/* Presets oficiais abertos do repositório iptv-org/iptv */}
+              {/* Presets oficiais abertos (iptv-com / iptv-org) */}
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-soft">
-                  Fontes abertas iptv-org:
+                  Fontes abertas prontas:
                 </span>
                 {[
                   {
-                    label: "Brasil (br.m3u)",
-                    name: "iptv-org · Brasil (Canais Abertos)",
+                    label: "iptv-com Brasil",
+                    name: "iptv-com · Brasil (Curado PT-BR)",
+                    url: "https://raw.githubusercontent.com/iptv-com/iptv/main/lists/brazil.m3u",
+                  },
+                  {
+                    label: "iptv-com Mundo",
+                    name: "iptv-com · Mundo (world.m3u)",
+                    url: "https://raw.githubusercontent.com/iptv-com/iptv/main/lists/world.m3u",
+                  },
+                  {
+                    label: "iptv-org Brasil",
+                    name: "iptv-org · Brasil (br.m3u)",
                     url: "https://iptv-org.github.io/iptv/countries/br.m3u",
                   },
                   {
-                    label: "Português (por.m3u)",
-                    name: "iptv-org · Português (BR + PT)",
+                    label: "iptv-org Português",
+                    name: "iptv-org · Português (por.m3u)",
                     url: "https://iptv-org.github.io/iptv/languages/por.m3u",
-                  },
-                  {
-                    label: "Filmes (movies.m3u)",
-                    name: "iptv-org · Canais de Filmes",
-                    url: "https://iptv-org.github.io/iptv/categories/movies.m3u",
-                  },
-                  {
-                    label: "Esportes (sports.m3u)",
-                    name: "iptv-org · Canais de Esportes",
-                    url: "https://iptv-org.github.io/iptv/categories/sports.m3u",
                   },
                 ].map((preset) => (
                   <button
