@@ -2,7 +2,8 @@ import { parseM3UContent } from "@/lib/m3uParser";
 import { Episode, LiveChannel, VodItem } from "@/types/iptv";
 
 const MAX_M3U_CHANNELS = 25000;
-const MAX_M3U_VOD = 25000;
+const MAX_M3U_MOVIES = 25000;
+const MAX_M3U_SERIES = 10000;
 
 export async function fetchRemoteM3U(url: string): Promise<string> {
   const trimmed = url.trim();
@@ -186,7 +187,7 @@ export function parseM3UIntoMedia(
 
       let bucket = seriesMap.get(normKey);
       if (!bucket) {
-        if (movies.length + seriesMap.size >= MAX_M3U_VOD) continue;
+        if (seriesMap.size >= MAX_M3U_SERIES) continue;
         const yearMatch = seriesTitle.match(/\b(19\d\d|20\d\d)\b/);
         const year = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear();
 
@@ -244,7 +245,7 @@ export function parseM3UIntoMedia(
     }
 
     if (isMovie) {
-      if (movies.length + seriesMap.size >= MAX_M3U_VOD) continue;
+      if (movies.length >= MAX_M3U_MOVIES) continue;
       const yearMatch = entry.name.match(/\b(19\d\d|20\d\d)\b/);
       const year = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear();
       const cleanTitle =

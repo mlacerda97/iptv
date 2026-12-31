@@ -1366,19 +1366,30 @@ export function getBootstrapData(userId: string = DEMO_USER_ID) {
     )
   );
 
-  const vodRows = db
+  // Busca balanceada: até 150 Filmes + até 150 Séries para garantir Top 10 Filmes e Top 10 Séries na Home
+  const movieRows = db
     .prepare(
       `SELECT v.* FROM vod_items v
        INNER JOIN playlists p ON p.id = v.playlist_id
-       WHERE (p.user_id = ? OR p.is_global = 1)
-       ORDER BY v.featured DESC, p.is_global DESC, p.created_at DESC, v.sort_order ASC
-       LIMIT 300`
+       WHERE (p.user_id = ? OR p.is_global = 1) AND v.type = 'movie'
+       ORDER BY v.featured DESC, CAST(v.score AS REAL) DESC, p.is_global DESC, v.sort_order ASC
+       LIMIT 150`
+    )
+    .all(userId) as unknown as VodDbRow[];
+
+  const seriesRows = db
+    .prepare(
+      `SELECT v.* FROM vod_items v
+       INNER JOIN playlists p ON p.id = v.playlist_id
+       WHERE (p.user_id = ? OR p.is_global = 1) AND v.type = 'series'
+       ORDER BY v.featured DESC, CAST(v.score AS REAL) DESC, p.is_global DESC, v.sort_order ASC
+       LIMIT 150`
     )
     .all(userId) as unknown as VodDbRow[];
 
   const vodItems = deduplicateAndRankVod(
     db,
-    vodRows.map((v) => mapVodRow(v, historyMap))
+    [...movieRows, ...seriesRows].map((v) => mapVodRow(v, historyMap))
   );
 
   const prefRows = db
