@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -417,14 +417,21 @@ export default function PlatformAdminPage() {
     }
   };
 
-  const handlePruneOffline = async () => {
+  const handlePruneOffline = async (playlistId?: string) => {
     setPruningOffline(true);
-    setFeedback(null);
+    setFeedback({
+      type: "ok",
+      msg: "Testando links em paralelo no servidor... Aguarde alguns segundos (listas grandes podem levar até 1 minuto).",
+    });
     try {
       const res = await fetch("/api/admin/catalog", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "prune_offline" }),
+        body: JSON.stringify({
+          action: "prune_offline",
+          playlistId,
+          includeVod: true,
+        }),
       });
       const json = (await res.json()) as {
         message?: string;
@@ -974,16 +981,6 @@ export default function PlatformAdminPage() {
                       {data.settings?.dailySyncEnabled ? "Auto 24h ON" : "Auto OFF"}
                     </button>
                     <button
-                      disabled={pruningOffline}
-                      onClick={() => void handlePruneOffline()}
-                      className="inline-flex h-11 items-center gap-2 rounded-full bg-raised px-4 text-xs font-bold text-lamp hover:bg-line disabled:opacity-60"
-                    >
-                      <CheckCircle2
-                        className={`h-3.5 w-3.5 ${pruningOffline ? "animate-pulse" : ""}`}
-                      />
-                      {pruningOffline ? "Testando canais..." : "Limpar Offline"}
-                    </button>
-                    <button
                       disabled={syncingAll}
                       onClick={() => void handleRunDailySyncNow()}
                       className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-4 text-xs font-bold text-black hover:bg-white/85 disabled:opacity-60"
@@ -994,6 +991,31 @@ export default function PlatformAdminPage() {
                       Atualizar Agora
                     </button>
                   </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-lamp/35 bg-surface p-5 md:col-span-2">
+                  <div>
+                    <h3 className="text-base font-bold text-white">
+                      Verificador Automático — Remover Canais & VOD que Não Pegam
+                    </h3>
+                    <p className="mt-1 text-xs leading-relaxed text-soft">
+                      Testa em paralelo todos os canais ao vivo, filmes e séries publicados no catálogo global e remove automaticamente tudo que retornar erro (403, 404, bloqueado ou fora do ar).
+                    </p>
+                  </div>
+                  <button
+                    disabled={pruningOffline}
+                    onClick={() => void handlePruneOffline()}
+                    className="inline-flex h-12 shrink-0 items-center gap-2 rounded-lg bg-lamp px-5 text-sm font-bold text-black transition hover:bg-lamp/90 disabled:opacity-60"
+                  >
+                    {pruningOffline ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-4 w-4" />
+                    )}
+                    {pruningOffline
+                      ? "Verificando links..."
+                      : "Verificar & Remover Offline"}
+                  </button>
                 </div>
               </div>
             </div>
@@ -1248,14 +1270,25 @@ export default function PlatformAdminPage() {
                           <p className="mt-1 text-xs text-lamp">{pl.accountInfo}</p>
                         )}
                       </div>
-                      <button
-                        disabled={busyId === pl.id}
-                        onClick={() => void handleDeleteGlobalSource(pl.id)}
-                        aria-label="Remover fonte global"
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-red-500/15 hover:text-red-300"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          disabled={pruningOffline}
+                          onClick={() => void handlePruneOffline(pl.id)}
+                          title="Testar links desta lista e remover os que não pegam"
+                          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-surface px-2.5 text-xs font-semibold text-lamp hover:bg-line disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Limpar
+                        </button>
+                        <button
+                          disabled={busyId === pl.id}
+                          onClick={() => void handleDeleteGlobalSource(pl.id)}
+                          aria-label="Remover fonte global"
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-red-500/15 hover:text-red-300"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
                     <div className="mt-3 flex items-center justify-between border-t border-line pt-2.5 text-xs text-muted">
                       <span>

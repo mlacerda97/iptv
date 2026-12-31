@@ -7,6 +7,7 @@ import {
   deleteOfflineChannelsByIds,
   getPlatformAdminOverview,
   listGlobalChannelsForHealthCheck,
+  listGlobalVodForHealthCheck,
   saveEpgPrograms,
   saveImportedPlaylist,
   updatePlatformSettings,
@@ -92,6 +93,8 @@ export async function POST(request: NextRequest) {
 
     const body = (await request.json()) as {
       action?: "import_global" | "sync_all" | "settings" | "prune_offline";
+      playlistId?: string;
+      includeVod?: boolean;
       mode?: "m3u_text" | "m3u_url" | "xtream";
       name?: string;
       m3uContent?: string;
@@ -118,19 +121,52 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.action === "prune_offline") {
-      const targets = listGlobalChannelsForHealthCheck();
-      if (targets.length === 0) {
+      const chTargets = listGlobalChannelsForHealthCheck(body.playlistId).map((c) => ({
+        id: c.id,
+        streamUrl: c.streamUrl,
+        kind: "live" as const,
+      }));
+      const vodTargets =
+        body.includeVod !== false
+          ? listGlobalVodForHealthCheck(body.playlistId).map((v) => ({
+              id: v.id,
+              streamUrl: v.streamUrl,
+              kind: "vod" as const,
+            }))
+          : [];
+
+      if (chTargets.length === 0 && vodTargets.length === 0) {
         return Response.json({
-          message: "Nenhum canal global para verificar.",
+          message: "Nenhum canal ou título VOD global cadastrado para verificar.",
           overview: getPlatformAdminOverview(),
         });
       }
-      const { onlineIds, offlineIds } = await checkChannelsInBatches(targets, 35);
-      deleteOfflineChannelsByIds(offlineIds);
+
+      const [chResult, vodResult] = await Promise.all([
+        checkChannelsInBatches(chTargets, 40),
+        checkChannelsInBatches(vodTargets, 40),
+      ]);
+
+      deleteOfflineChannelsByIds(chResult.offlineIds, vodResult.offlineIds);
+
+      const parts: string[] = [];
+      if (chTargets.length > 0) {
+        parts.push(
+          `Canais: ${chResult.onlineIds.length} online / ${chResult.offlineIds.length} removidos`
+        );
+      }
+      if (vodTargets.length > 0) {
+        parts.push(
+          `Filmes & Séries: ${vodResult.onlineIds.length} online / ${vodResult.offlineIds.length} removidos`
+        );
+      }
+
       return Response.json({
-        message: `Verificação concluída! ${onlineIds.length} canais online mantidos e ${offlineIds.length} links offline/bloqueados removidos.`,
-        onlineCount: onlineIds.length,
-        offlineCount: offlineIds.length,
+        message: `Limpeza concluída! ${parts.join(" · ")}.`,
+        channelsOnline: chResult.onlineIds.length,
+        channelsRemoved: chResult.offlineIds.length,
+        vodOnline: vodResult.onlineIds.length,
+        vodRemoved: vodResult.offlineIds.length,
         overview: getPlatformAdminOverview(),
       });
     }

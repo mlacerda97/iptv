@@ -676,19 +676,29 @@ export function deleteGlobalPlaylistById(playlistId: string) {
   db.prepare("DELETE FROM playlists WHERE id = ? AND is_global = 1").run(playlistId);
 }
 
-export function listGlobalChannelsForHealthCheck(): Array<{
+export function listGlobalChannelsForHealthCheck(playlistId?: string): Array<{
   id: string;
   playlistId: string;
   streamUrl: string;
 }> {
   const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT c.id, c.playlist_id, c.stream_url FROM channels c
-       INNER JOIN playlists p ON p.id = c.playlist_id
-       WHERE p.is_global = 1`
-    )
-    .all() as unknown as Array<{ id: string; playlist_id: string; stream_url: string }>;
+  const rows = (
+    playlistId
+      ? db
+          .prepare(
+            `SELECT c.id, c.playlist_id, c.stream_url FROM channels c
+             INNER JOIN playlists p ON p.id = c.playlist_id
+             WHERE p.is_global = 1 AND p.id = ?`
+          )
+          .all(playlistId)
+      : db
+          .prepare(
+            `SELECT c.id, c.playlist_id, c.stream_url FROM channels c
+             INNER JOIN playlists p ON p.id = c.playlist_id
+             WHERE p.is_global = 1`
+          )
+          .all()
+  ) as unknown as Array<{ id: string; playlist_id: string; stream_url: string }>;
 
   return rows.map((r) => ({
     id: r.id,
@@ -697,19 +707,58 @@ export function listGlobalChannelsForHealthCheck(): Array<{
   }));
 }
 
-export function deleteOfflineChannelsByIds(channelIds: string[]) {
-  if (channelIds.length === 0) return;
+export function listGlobalVodForHealthCheck(playlistId?: string): Array<{
+  id: string;
+  playlistId: string;
+  streamUrl: string;
+}> {
+  const db = getDb();
+  const rows = (
+    playlistId
+      ? db
+          .prepare(
+            `SELECT v.id, v.playlist_id, v.stream_url FROM vod_items v
+             INNER JOIN playlists p ON p.id = v.playlist_id
+             WHERE p.is_global = 1 AND p.id = ? AND v.stream_url != ''`
+          )
+          .all(playlistId)
+      : db
+          .prepare(
+            `SELECT v.id, v.playlist_id, v.stream_url FROM vod_items v
+             INNER JOIN playlists p ON p.id = v.playlist_id
+             WHERE p.is_global = 1 AND v.stream_url != ''`
+          )
+          .all()
+  ) as unknown as Array<{ id: string; playlist_id: string; stream_url: string }>;
+
+  return rows.map((r) => ({
+    id: r.id,
+    playlistId: r.playlist_id,
+    streamUrl: r.stream_url,
+  }));
+}
+
+export function deleteOfflineChannelsByIds(
+  channelIds: string[],
+  vodIds: string[] = []
+) {
+  if (channelIds.length === 0 && vodIds.length === 0) return;
   const db = getDb();
   db.exec("BEGIN");
   try {
-    const del = db.prepare("DELETE FROM channels WHERE id = ?");
-    for (const id of channelIds) {
-      del.run(id);
+    if (channelIds.length > 0) {
+      const delCh = db.prepare("DELETE FROM channels WHERE id = ?");
+      for (const id of channelIds) delCh.run(id);
     }
-    // Atualiza a contagem de canais nas playlists afetadas
+    if (vodIds.length > 0) {
+      const delVod = db.prepare("DELETE FROM vod_items WHERE id = ?");
+      for (const id of vodIds) delVod.run(id);
+    }
+    // Atualiza a contagem real de canais e VOD nas playlists globais
     db.exec(`
       UPDATE playlists
-      SET channel_count = (SELECT COUNT(*) FROM channels WHERE channels.playlist_id = playlists.id)
+      SET channel_count = (SELECT COUNT(*) FROM channels WHERE channels.playlist_id = playlists.id),
+          vod_count = (SELECT COUNT(*) FROM vod_items WHERE vod_items.playlist_id = playlists.id)
       WHERE is_global = 1
     `);
     db.exec("COMMIT");
