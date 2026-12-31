@@ -1,0 +1,1058 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  Ban,
+  CalendarClock,
+  CheckCircle2,
+  Database,
+  Globe,
+  KeyRound,
+  ListVideo,
+  Loader2,
+  Monitor,
+  Pencil,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+  Tv,
+  UserPlus,
+  Users,
+  X,
+} from "lucide-react";
+
+interface AdminMetrics {
+  totalUsers: number;
+  activeUsers: number;
+  suspendedUsers: number;
+  activeSessions: number;
+  totalPlaylists: number;
+  totalChannels: number;
+  totalVod: number;
+  totalDevices: number;
+  epg: { totalPrograms: number; distinctChannels: number };
+  dbSizeKb: number;
+}
+
+interface AdminUser {
+  id: string;
+  name: string;
+  email: string;
+  role: "admin" | "user";
+  status: "active" | "suspended";
+  maxDevices: number;
+  expiresAt: number | null;
+  createdAt: number;
+  isDemo: boolean;
+  playlistCount: number;
+  channelCount: number;
+  deviceCount: number;
+  activeSessionCount: number;
+}
+
+interface AdminSession {
+  token: string;
+  tokenPrefix: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  deviceLabel: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+interface AdminGlobalDevice {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  name: string;
+  platform: "android_tv" | "android_mobile" | "web";
+  model: string;
+  lastActive: string;
+  status: "online" | "idle";
+  ipMasked: string;
+}
+
+interface OverviewPayload {
+  admin?: { id: string; name: string; email: string };
+  metrics: AdminMetrics;
+  users: AdminUser[];
+  sessions: AdminSession[];
+  globalDevices: AdminGlobalDevice[];
+}
+
+function formatDate(ts: number) {
+  return new Date(ts).toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+}
+
+export default function PlatformAdminPage() {
+  const [loading, setLoading] = useState(true);
+  const [deniedMsg, setDeniedMsg] = useState<string | null>(null);
+  const [data, setData] = useState<OverviewPayload | null>(null);
+
+  const [tab, setTab] = useState<"users" | "create" | "sessions">("users");
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState<"all" | "active" | "suspended" | "admin">(
+    "all"
+  );
+  const [feedback, setFeedback] = useState<{ type: "ok" | "err"; msg: string } | null>(
+    null
+  );
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  // Form criar novo usuário
+  const [newName, setNewName] = useState("");
+  const [newEmail, setNewEmail] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newRole, setNewRole] = useState<"user" | "admin">("user");
+  const [newMaxDevices, setNewMaxDevices] = useState(3);
+  const [newExpiresDays, setNewExpiresDays] = useState<string>("");
+  const [creating, setCreating] = useState(false);
+
+  // Modal editar usuário
+  const [editingUser, setEditingUser] = useState<AdminUser | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editRole, setEditRole] = useState<"user" | "admin">("user");
+  const [editMaxDevices, setEditMaxDevices] = useState(5);
+  const [editExpiresDays, setEditExpiresDays] = useState("");
+  const [editClearExpiration, setEditClearExpiration] = useState(false);
+  const [editNewPassword, setEditNewPassword] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    setDeniedMsg(null);
+    try {
+      const res = await fetch("/api/admin/overview", { cache: "no-store" });
+      if (res.status === 401 || res.status === 403) {
+        const err = (await res.json()) as { error?: string };
+        setDeniedMsg(err.error || "Acesso restrito a administradores.");
+        setData(null);
+        return;
+      }
+      if (!res.ok) throw new Error("Falha ao carregar painel");
+      const json = (await res.json()) as OverviewPayload;
+      setData(json);
+    } catch {
+      setDeniedMsg("Não foi possível carregar o painel da plataforma.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOverview();
+  }, [loadOverview]);
+
+  const filteredUsers = useMemo(() => {
+    if (!data) return [];
+    const q = search.trim().toLowerCase();
+    return data.users.filter((u) => {
+      const matchesFilter =
+        roleFilter === "all"
+          ? true
+          : roleFilter === "admin"
+            ? u.role === "admin"
+            : u.status === roleFilter;
+      const matchesSearch =
+        !q ||
+        u.name.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q);
+      return matchesFilter && matchesSearch;
+    });
+  }, [data, search, roleFilter]);
+
+  const openEditModal = (u: AdminUser) => {
+    setEditingUser(u);
+    setEditName(u.name);
+    setEditRole(u.role);
+    setEditMaxDevices(u.maxDevices);
+    setEditExpiresDays("");
+    setEditClearExpiration(false);
+    setEditNewPassword("");
+  };
+
+  const handleToggleSuspend = async (u: AdminUser) => {
+    setBusyId(u.id);
+    setFeedback(null);
+    try {
+      const nextStatus = u.status === "active" ? "suspended" : "active";
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(u.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const json = (await res.json()) as {
+        message?: string;
+        error?: string;
+        overview?: OverviewPayload;
+      };
+      if (!res.ok) {
+        setFeedback({ type: "err", msg: json.error || "Erro ao alterar status." });
+        return;
+      }
+      if (json.overview) setData((prev) => ({ ...prev, ...json.overview! }));
+      setFeedback({
+        type: "ok",
+        msg:
+          nextStatus === "suspended"
+            ? `Conta ${u.email} suspensa e sessões derrubadas imediatamente.`
+            : `Conta ${u.email} reativada com sucesso.`,
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteUser = async (u: AdminUser) => {
+    if (!window.confirm(`Excluir permanentemente ${u.email} e todas as suas listas?`)) {
+      return;
+    }
+    setBusyId(u.id);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(u.id)}`, {
+        method: "DELETE",
+      });
+      const json = (await res.json()) as {
+        message?: string;
+        error?: string;
+        overview?: OverviewPayload;
+      };
+      if (!res.ok) {
+        setFeedback({ type: "err", msg: json.error || "Erro ao excluir usuário." });
+        return;
+      }
+      if (json.overview) setData((prev) => ({ ...prev, ...json.overview! }));
+      setFeedback({ type: "ok", msg: json.message || "Usuário removido." });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreating(true);
+    setFeedback(null);
+    try {
+      const days = newExpiresDays.trim() ? Number(newExpiresDays) : null;
+      const res = await fetch("/api/admin/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: newName,
+          email: newEmail,
+          password: newPassword,
+          role: newRole,
+          maxDevices: newMaxDevices,
+          expiresDays: days && Number.isFinite(days) ? days : null,
+        }),
+      });
+      const json = (await res.json()) as {
+        message?: string;
+        error?: string;
+        overview?: OverviewPayload;
+      };
+      if (!res.ok) {
+        setFeedback({ type: "err", msg: json.error || "Erro ao criar usuário." });
+        return;
+      }
+      if (json.overview) setData((prev) => ({ ...prev, ...json.overview! }));
+      setNewName("");
+      setNewEmail("");
+      setNewPassword("");
+      setNewRole("user");
+      setNewMaxDevices(3);
+      setNewExpiresDays("");
+      setTab("users");
+      setFeedback({ type: "ok", msg: json.message || "Usuário criado!" });
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    if (!editingUser) return;
+    e.preventDefault();
+    setSavingEdit(true);
+    setFeedback(null);
+    try {
+      const days = editExpiresDays.trim() ? Number(editExpiresDays) : undefined;
+      const res = await fetch(
+        `/api/admin/users/${encodeURIComponent(editingUser.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: editName,
+            role: editRole,
+            maxDevices: editMaxDevices,
+            expiresDays: days && Number.isFinite(days) ? days : undefined,
+            clearExpiration: editClearExpiration,
+            newPassword: editNewPassword.trim() || undefined,
+          }),
+        }
+      );
+      const json = (await res.json()) as {
+        message?: string;
+        error?: string;
+        overview?: OverviewPayload;
+      };
+      if (!res.ok) {
+        setFeedback({ type: "err", msg: json.error || "Erro ao salvar alterações." });
+        return;
+      }
+      if (json.overview) setData((prev) => ({ ...prev, ...json.overview! }));
+      setEditingUser(null);
+      setFeedback({ type: "ok", msg: json.message || "Usuário atualizado!" });
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleRevokeSession = async (token: string) => {
+    setBusyId(token);
+    try {
+      const res = await fetch(
+        `/api/admin/sessions?token=${encodeURIComponent(token)}`,
+        { method: "DELETE" }
+      );
+      const json = (await res.json()) as {
+        message?: string;
+        overview?: OverviewPayload;
+      };
+      if (res.ok && json.overview) {
+        setData((prev) => ({ ...prev, ...json.overview! }));
+        setFeedback({ type: "ok", msg: json.message || "Sessão encerrada." });
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRevokeDevice = async (deviceId: string) => {
+    setBusyId(deviceId);
+    try {
+      const res = await fetch(
+        `/api/admin/sessions?deviceId=${encodeURIComponent(deviceId)}`,
+        { method: "DELETE" }
+      );
+      const json = (await res.json()) as {
+        message?: string;
+        overview?: OverviewPayload;
+      };
+      if (res.ok && json.overview) {
+        setData((prev) => ({ ...prev, ...json.overview! }));
+        setFeedback({ type: "ok", msg: json.message || "Dispositivo desconectado." });
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-canvas">
+        <div className="flex items-center text-3xl font-black tracking-[-0.04em] text-white">
+          lumina<span className="ml-0.5 h-2.5 w-2.5 rounded-full bg-lamp" />
+        </div>
+        <Loader2 className="h-6 w-6 animate-spin text-muted" />
+      </div>
+    );
+  }
+
+  if (deniedMsg || !data) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-canvas px-4">
+        <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-8 text-center">
+          <ShieldAlert className="mx-auto h-12 w-12 text-lamp" />
+          <h1 className="mt-4 text-2xl font-bold text-white">Acesso restrito</h1>
+          <p className="mt-2 text-sm leading-relaxed text-soft">
+            {deniedMsg || "Apenas contas com permissão de Administrador podem abrir este painel."}
+          </p>
+          <Link
+            href="/"
+            className="mt-6 inline-flex h-12 items-center gap-2 rounded-lg bg-white px-6 text-base font-bold text-black hover:bg-white/85"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Voltar ao Lumina TV
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const m = data.metrics;
+
+  return (
+    <div className="min-h-screen bg-canvas text-ink">
+      {/* Topbar Master Admin */}
+      <header className="sticky top-0 z-30 flex h-[var(--header-h)] items-center justify-between border-b border-line bg-canvas/95 px-[var(--gutter)] backdrop-blur-md">
+        <div className="flex items-center gap-4">
+          <Link
+            href="/"
+            className="inline-flex h-11 items-center gap-2 rounded-full bg-raised px-4 text-sm font-semibold text-white transition hover:bg-line"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Voltar ao Player
+          </Link>
+          <div className="hidden items-center gap-2 sm:flex">
+            <span className="text-xl font-black tracking-[-0.04em] text-white">
+              lumina<span className="ml-0.5 inline-block h-2 w-2 rounded-full bg-lamp" />
+            </span>
+            <span className="rounded-full bg-lamp/15 px-2.5 py-0.5 text-xs font-bold text-lamp">
+              ADMIN DA PLATAFORMA
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {data.admin && (
+            <span className="hidden text-sm text-muted md:inline">
+              {data.admin.email}
+            </span>
+          )}
+          <button
+            onClick={() => void loadOverview()}
+            className="inline-flex h-11 items-center gap-2 rounded-full bg-raised px-4 text-sm font-semibold text-white hover:bg-line"
+          >
+            <RefreshCw className="h-4 w-4" />
+            <span className="max-sm:sr-only">Atualizar</span>
+          </button>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1440px] space-y-8 px-[var(--gutter)] py-8">
+        {/* Título + Sub-navegação */}
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+          <div>
+            <h1 className="text-3xl font-extrabold tracking-[-0.02em] sm:text-4xl">
+              Painel Master da Plataforma
+            </h1>
+            <p className="mt-1 text-sm text-soft">
+              Gerencie todas as contas, permissões, bloqueios instantâneos, limites de telas e sessões ativas.
+            </p>
+          </div>
+
+          <div className="no-scrollbar flex max-w-full gap-1 overflow-x-auto rounded-full bg-surface p-1">
+            {[
+              { id: "users", label: `Usuários (${m.totalUsers})` },
+              { id: "create", label: "+ Novo Usuário" },
+              {
+                id: "sessions",
+                label: `Sessões & TVs (${m.activeSessions})`,
+              },
+            ].map((item) => (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id as "users" | "create" | "sessions")}
+                className={`h-11 shrink-0 rounded-full px-4 text-sm font-semibold transition ${
+                  tab === item.id
+                    ? "bg-white text-black"
+                    : "text-soft hover:text-white"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* KPIs Globais */}
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="rounded-2xl bg-surface p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-muted">
+              <span>Usuários</span>
+              <Users className="h-4 w-4 text-lamp" />
+            </div>
+            <p className="mt-2 text-2xl font-extrabold tabular-nums text-white">
+              {m.totalUsers}
+            </p>
+            <p className="mt-0.5 text-xs text-muted">
+              {m.activeUsers} ativos · {m.suspendedUsers} bloq.
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-surface p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-muted">
+              <span>Sessões Online</span>
+              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+            </div>
+            <p className="mt-2 text-2xl font-extrabold tabular-nums text-white">
+              {m.activeSessions}
+            </p>
+            <p className="mt-0.5 text-xs text-muted">Tokens ativos agora</p>
+          </div>
+
+          <div className="rounded-2xl bg-surface p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-muted">
+              <span>Listas M3U/Xtream</span>
+              <ListVideo className="h-4 w-4 text-soft" />
+            </div>
+            <p className="mt-2 text-2xl font-extrabold tabular-nums text-white">
+              {m.totalPlaylists}
+            </p>
+            <p className="mt-0.5 text-xs text-muted">Na plataforma</p>
+          </div>
+
+          <div className="rounded-2xl bg-surface p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-muted">
+              <span>Canais & VOD</span>
+              <Tv className="h-4 w-4 text-soft" />
+            </div>
+            <p className="mt-2 text-2xl font-extrabold tabular-nums text-white">
+              {(m.totalChannels + m.totalVod).toLocaleString("pt-BR")}
+            </p>
+            <p className="mt-0.5 text-xs text-muted">
+              {m.totalChannels} TV · {m.totalVod} VOD
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-surface p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-muted">
+              <span>Dispositivos</span>
+              <Monitor className="h-4 w-4 text-soft" />
+            </div>
+            <p className="mt-2 text-2xl font-extrabold tabular-nums text-white">
+              {m.totalDevices}
+            </p>
+            <p className="mt-0.5 text-xs text-muted">TVs, celulares e web</p>
+          </div>
+
+          <div className="rounded-2xl bg-surface p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-muted">
+              <span>Banco & EPG</span>
+              <Database className="h-4 w-4 text-lamp" />
+            </div>
+            <p className="mt-2 text-2xl font-extrabold tabular-nums text-white">
+              {m.dbSizeKb} KB
+            </p>
+            <p className="mt-0.5 text-xs text-muted">
+              {m.epg.totalPrograms} progr. XMLTV
+            </p>
+          </div>
+        </div>
+
+        {feedback && (
+          <div
+            role="status"
+            className={`rounded-xl border px-4 py-3 text-sm ${
+              feedback.type === "ok"
+                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                : "border-amber-500/35 bg-amber-500/10 text-amber-200"
+            }`}
+          >
+            {feedback.msg}
+          </div>
+        )}
+
+        {/* ABA 1: GESTÃO DE USUÁRIOS */}
+        {tab === "users" && (
+          <div className="space-y-4">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div className="relative w-full sm:w-80">
+                <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Buscar por nome ou e-mail..."
+                  className="h-11 w-full rounded-full bg-raised pl-11 pr-4 text-sm text-white caret-lamp placeholder:text-muted focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: "all", label: "Todos" },
+                  { id: "active", label: "Ativos" },
+                  { id: "suspended", label: "Suspensos" },
+                  { id: "admin", label: "Admins" },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() =>
+                      setRoleFilter(f.id as "all" | "active" | "suspended" | "admin")
+                    }
+                    className={`h-10 rounded-full px-4 text-xs font-semibold transition ${
+                      roleFilter === f.id
+                        ? "bg-white text-black"
+                        : "bg-raised text-soft hover:bg-line hover:text-white"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {filteredUsers.map((u) => {
+                const isExpired = Boolean(u.expiresAt && u.expiresAt <= Date.now());
+                const isSuspended = u.status !== "active" || isExpired;
+
+                return (
+                  <div
+                    key={u.id}
+                    className="flex flex-col justify-between gap-4 rounded-2xl bg-surface p-5 lg:flex-row lg:items-center"
+                  >
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-base font-bold text-white">{u.name}</span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                            u.role === "admin"
+                              ? "bg-lamp/20 text-lamp"
+                              : "bg-raised text-soft"
+                          }`}
+                        >
+                          {u.role === "admin" ? "ADMIN" : "USUÁRIO"}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                            isSuspended
+                              ? "bg-red-500/15 text-red-300"
+                              : "bg-emerald-500/15 text-emerald-300"
+                          }`}
+                        >
+                          {isExpired
+                            ? "Expirado"
+                            : u.status === "suspended"
+                              ? "Suspenso"
+                              : "Ativo"}
+                        </span>
+                      </div>
+
+                      <p className="text-sm text-soft">{u.email}</p>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+                        <span>
+                          <strong className="text-white">{u.playlistCount}</strong> listas
+                        </span>
+                        <span>
+                          <strong className="text-white">{u.channelCount}</strong> canais
+                        </span>
+                        <span>
+                          <strong className="text-white">{u.deviceCount}</strong>/{u.maxDevices}{" "}
+                          telas
+                        </span>
+                        <span>
+                          <strong className="text-emerald-300">
+                            {u.activeSessionCount}
+                          </strong>{" "}
+                          sessões online
+                        </span>
+                        <span>Cadastro: {formatDate(u.createdAt)}</span>
+                        {u.expiresAt && (
+                          <span className="inline-flex items-center gap-1 text-lamp">
+                            <CalendarClock className="h-3.5 w-3.5" />
+                            Validade: {formatDate(u.expiresAt)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => openEditModal(u)}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-raised px-3.5 text-xs font-semibold text-white hover:bg-line"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Editar
+                      </button>
+
+                      {u.id !== data.admin?.id && (
+                        <button
+                          disabled={busyId === u.id}
+                          onClick={() => void handleToggleSuspend(u)}
+                          className={`inline-flex h-10 items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition ${
+                            u.status === "active"
+                              ? "bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                              : "bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                          }`}
+                        >
+                          {u.status === "active" ? (
+                            <>
+                              <Ban className="h-3.5 w-3.5" /> Bloquear
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle2 className="h-3.5 w-3.5" /> Reativar
+                            </>
+                          )}
+                        </button>
+                      )}
+
+                      {!u.isDemo && u.id !== data.admin?.id && (
+                        <button
+                          disabled={busyId === u.id}
+                          onClick={() => void handleDeleteUser(u)}
+                          aria-label={`Excluir ${u.email}`}
+                          className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-raised text-muted hover:bg-red-500/15 hover:text-red-300"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {filteredUsers.length === 0 && (
+                <div className="rounded-2xl bg-surface py-16 text-center text-sm text-muted">
+                  Nenhum usuário encontrado com esses filtros.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ABA 2: CRIAR NOVO USUÁRIO */}
+        {tab === "create" && (
+          <div className="max-w-2xl rounded-2xl bg-surface p-6 sm:p-8">
+            <h2 className="text-xl font-bold text-white">Cadastrar novo usuário</h2>
+            <p className="mt-1 text-sm text-muted">
+              Crie contas de clientes ou novos administradores definindo limite de telas e validade de acesso.
+            </p>
+
+            <form onSubmit={handleCreateUser} className="mt-6 space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-sm font-medium text-soft">
+                    Nome
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Ex: João Silva"
+                    className="h-12 w-full rounded-xl border border-line bg-canvas px-4 text-base text-white caret-lamp placeholder:text-muted focus:border-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-sm font-medium text-soft">
+                    E-mail
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="cliente@exemplo.com"
+                    className="h-12 w-full rounded-xl border border-line bg-canvas px-4 text-base text-white caret-lamp placeholder:text-muted focus:border-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-sm font-medium text-soft">
+                    Senha inicial
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Mínimo 6 caracteres"
+                    className="h-12 w-full rounded-xl border border-line bg-canvas px-4 text-base text-white caret-lamp placeholder:text-muted focus:border-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-sm font-medium text-soft">
+                    Papel
+                  </label>
+                  <select
+                    value={newRole}
+                    onChange={(e) => setNewRole(e.target.value as "user" | "admin")}
+                    className="h-12 w-full rounded-xl border border-line bg-canvas px-4 text-base text-white focus:border-white focus:outline-none"
+                  >
+                    <option value="user">Usuário comum (Player + Minhas listas)</option>
+                    <option value="admin">Administrador (Acesso total + /admin)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-sm font-medium text-soft">
+                    Limite de telas / dispositivos
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={newMaxDevices}
+                    onChange={(e) => setNewMaxDevices(Number(e.target.value) || 1)}
+                    className="h-12 w-full rounded-xl border border-line bg-canvas px-4 text-base text-white focus:border-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-sm font-medium text-soft">
+                    Validade em dias (vazio = sem expiração)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={newExpiresDays}
+                    onChange={(e) => setNewExpiresDays(e.target.value)}
+                    placeholder="Ex: 30, 90 ou vazio"
+                    className="h-12 w-full rounded-xl border border-line bg-canvas px-4 text-base text-white placeholder:text-muted focus:border-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={creating}
+                className="inline-flex h-12 items-center gap-2 rounded-lg bg-white px-6 text-base font-bold text-black hover:bg-white/85 disabled:opacity-60"
+              >
+                {creating ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <UserPlus className="h-4 w-4" />
+                )}
+                Criar conta
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* ABA 3: SESSÕES E DISPOSITIVOS GLOBAIS */}
+        {tab === "sessions" && (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="rounded-2xl bg-surface p-6">
+              <h2 className="text-xl font-bold text-white">
+                Sessões Ativas Agora ({data.sessions.length})
+              </h2>
+              <p className="mt-1 text-xs text-muted">
+                Encerre qualquer sessão (Web, APK Android ou Chromecast) em tempo real.
+              </p>
+
+              <div className="mt-4 space-y-2.5">
+                {data.sessions.map((s) => (
+                  <div
+                    key={s.token}
+                    className="flex items-center justify-between gap-3 rounded-xl bg-raised p-4"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-white">
+                        {s.userName}{" "}
+                        <span className="font-normal text-muted">({s.userEmail})</span>
+                      </p>
+                      <p className="mt-0.5 text-xs text-soft">
+                        {s.deviceLabel} · Token {s.tokenPrefix} · Expira em{" "}
+                        {formatDate(s.expiresAt)}
+                      </p>
+                    </div>
+
+                    <button
+                      disabled={busyId === s.token}
+                      onClick={() => void handleRevokeSession(s.token)}
+                      className="h-10 shrink-0 rounded-lg border border-line px-3 text-xs font-semibold text-soft hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-300"
+                    >
+                      Derrubar
+                    </button>
+                  </div>
+                ))}
+                {data.sessions.length === 0 && (
+                  <p className="py-8 text-center text-sm text-muted">
+                    Nenhuma sessão ativa no momento.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-surface p-6">
+              <h2 className="text-xl font-bold text-white">
+                Dispositivos Vinculados ({data.globalDevices.length})
+              </h2>
+              <p className="mt-1 text-xs text-muted">
+                Todas as TVs, celulares e navegadores pareados em todas as contas.
+              </p>
+
+              <div className="mt-4 space-y-2.5">
+                {data.globalDevices.map((d) => {
+                  const Icon =
+                    d.platform === "android_tv"
+                      ? Tv
+                      : d.platform === "android_mobile"
+                        ? Smartphone
+                        : Globe;
+                  return (
+                    <div
+                      key={d.id}
+                      className="flex items-center justify-between gap-3 rounded-xl bg-raised p-4"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface text-white">
+                          <Icon className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-white">
+                            {d.name}
+                          </p>
+                          <p className="truncate text-xs text-muted">
+                            {d.userEmail} · {d.model}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        disabled={busyId === d.id}
+                        onClick={() => void handleRevokeDevice(d.id)}
+                        className="h-10 shrink-0 rounded-lg border border-line px-3 text-xs font-semibold text-soft hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-300"
+                      >
+                        Remover
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* MODAL EDITAR USUÁRIO */}
+      {editingUser && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          onClick={() => setEditingUser(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-line bg-surface p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-xl font-bold text-white">Editar usuário</h2>
+                <p className="text-xs text-muted">{editingUser.email}</p>
+              </div>
+              <button
+                onClick={() => setEditingUser(null)}
+                aria-label="Fechar"
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-raised text-white hover:bg-line"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEdit} className="mt-5 space-y-4">
+              <div>
+                <label className="mb-1 block text-sm font-medium text-soft">Nome</label>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-line bg-canvas px-4 text-sm text-white focus:border-white focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-soft">Papel</label>
+                  <select
+                    value={editRole}
+                    onChange={(e) => setEditRole(e.target.value as "user" | "admin")}
+                    className="h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm text-white focus:border-white focus:outline-none"
+                  >
+                    <option value="user">Usuário</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-soft">
+                    Limite de telas
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={editMaxDevices}
+                    onChange={(e) => setEditMaxDevices(Number(e.target.value) || 1)}
+                    className="h-11 w-full rounded-xl border border-line bg-canvas px-3 text-sm text-white focus:border-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-soft">
+                  Renovar validade (+ dias a partir de hoje)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={editExpiresDays}
+                  onChange={(e) => {
+                    setEditExpiresDays(e.target.value);
+                    setEditClearExpiration(false);
+                  }}
+                  placeholder="Ex: 30 (deixe vazio para manter atual)"
+                  className="h-11 w-full rounded-xl border border-line bg-canvas px-4 text-sm text-white placeholder:text-muted focus:border-white focus:outline-none"
+                />
+                {editingUser.expiresAt && (
+                  <label className="mt-2 inline-flex items-center gap-2 text-xs text-soft">
+                    <input
+                      type="checkbox"
+                      checked={editClearExpiration}
+                      onChange={(e) => {
+                        setEditClearExpiration(e.target.checked);
+                        if (e.target.checked) setEditExpiresDays("");
+                      }}
+                    />
+                    Remover data de expiração (acesso sem vencimento)
+                  </label>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-1 flex items-center gap-1.5 text-sm font-medium text-soft">
+                  <KeyRound className="h-3.5 w-3.5 text-lamp" />
+                  Redefinir senha (opcional)
+                </label>
+                <input
+                  type="password"
+                  minLength={6}
+                  value={editNewPassword}
+                  onChange={(e) => setEditNewPassword(e.target.value)}
+                  placeholder="Digite apenas se quiser trocar a senha"
+                  className="h-11 w-full rounded-xl border border-line bg-canvas px-4 text-sm text-white placeholder:text-muted focus:border-white focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="h-11 rounded-lg bg-raised px-5 text-sm font-semibold text-white hover:bg-line"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="inline-flex h-11 items-center gap-2 rounded-lg bg-white px-5 text-sm font-bold text-black hover:bg-white/85 disabled:opacity-60"
+                >
+                  {savingEdit && <Loader2 className="h-4 w-4 animate-spin" />}
+                  Salvar alterações
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

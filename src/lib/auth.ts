@@ -62,3 +62,23 @@ export function getRequestUser(request: NextRequest): UserRecord | null {
   if (!token) return null;
   return getSessionUser(token);
 }
+
+export function requireAdmin(
+  request: NextRequest
+): { user: UserRecord; error?: never } | { user?: never; error: Response } {
+  const user = getRequestUser(request);
+  if (!user) {
+    return {
+      error: Response.json({ error: "Faça login para acessar o painel admin." }, { status: 401 }),
+    };
+  }
+  if (user.role !== "admin") {
+    return {
+      error: Response.json(
+        { error: "Acesso restrito a administradores da plataforma." },
+        { status: 403 }
+      ),
+    };
+  }
+  return { user };
+}

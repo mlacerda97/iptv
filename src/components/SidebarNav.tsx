@@ -1,7 +1,18 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Clapperboard, Film, Home, ListVideo, LogOut, Radio, Search, Tv } from "lucide-react";
+import Link from "next/link";
+import {
+  Clapperboard,
+  Film,
+  Home,
+  ListVideo,
+  LogOut,
+  Radio,
+  Search,
+  ShieldCheck,
+  Tv,
+} from "lucide-react";
 
 export type NavSection = "home" | "live" | "movies" | "series" | "search" | "admin";
 
@@ -11,6 +22,7 @@ interface SidebarNavProps {
   tvMode: boolean;
   onToggleTvMode: () => void;
   userName?: string;
+  isAdmin?: boolean;
   onLogout?: () => void;
 }
 
@@ -35,6 +47,7 @@ export function SidebarNav({
   tvMode,
   onToggleTvMode,
   userName,
+  isAdmin = false,
   onLogout,
 }: SidebarNavProps) {
   const [scrolled, setScrolled] = useState(false);
@@ -110,6 +123,16 @@ export function SidebarNav({
             <ListVideo className="h-5 w-5" />
             <span className="max-lg:sr-only">Minhas listas</span>
           </button>
+          {isAdmin && (
+            <Link
+              href="/admin"
+              title="Painel Master da Plataforma (Usuários e Sessões)"
+              className="flex h-11 min-w-11 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-lamp/15 px-3 text-sm font-bold text-lamp transition-colors hover:bg-lamp hover:text-black"
+            >
+              <ShieldCheck className="h-5 w-5" />
+              <span className="max-lg:sr-only">Admin</span>
+            </Link>
+          )}
           {onLogout && (
             <button
               onClick={onLogout}

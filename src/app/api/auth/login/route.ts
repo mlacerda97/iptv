@@ -40,6 +40,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (user.status !== "active") {
+      return Response.json(
+        { error: "Esta conta está suspensa. Entre em contato com o administrador." },
+        { status: 403 }
+      );
+    }
+
+    if (user.expires_at && user.expires_at <= Date.now()) {
+      return Response.json(
+        { error: "O acesso desta conta expirou. Renove com o administrador." },
+        { status: 403 }
+      );
+    }
+
     const token = generateSessionToken();
     createSession({
       token,

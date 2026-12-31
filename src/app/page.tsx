@@ -32,7 +32,13 @@ import { AuthScreen } from "@/components/AuthScreen";
 
 interface BootstrapResponse {
   authenticated?: boolean;
-  user?: { id: string; name: string; email: string; isDemo: boolean } | null;
+  user?: {
+    id: string;
+    name: string;
+    email: string;
+    role?: "admin" | "user";
+    isDemo: boolean;
+  } | null;
   playlists: PlaylistSource[];
   channels: LiveChannel[];
   vodItems: VodItem[];
@@ -57,6 +63,7 @@ export default function LuminaTvApp() {
     id: string;
     name: string;
     email: string;
+    role?: "admin" | "user";
     isDemo: boolean;
   } | null>(null);
   const [section, setSection] = useState<NavSection>("home");
@@ -443,6 +450,7 @@ export default function LuminaTvApp() {
         tvMode={tvMode}
         onToggleTvMode={() => setTvMode((t) => !t)}
         userName={currentUser?.name}
+        isAdmin={currentUser?.role === "admin"}
         onLogout={() => void handleLogout()}
       />
 

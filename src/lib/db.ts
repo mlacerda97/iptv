@@ -28,6 +28,10 @@ export interface UserRecord {
   email: string;
   name: string;
   password_hash: string;
+  role: "admin" | "user";
+  status: "active" | "suspended";
+  max_devices: number;
+  expires_at: number | null;
   created_at: number;
 }
 
@@ -53,6 +57,10 @@ function initSchema(db: DatabaseSync) {
       email TEXT NOT NULL UNIQUE,
       name TEXT NOT NULL,
       password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'user',
+      status TEXT NOT NULL DEFAULT 'active',
+      max_devices INTEGER NOT NULL DEFAULT 5,
+      expires_at INTEGER,
       created_at INTEGER NOT NULL
     );
 
@@ -197,7 +205,19 @@ function initSchema(db: DatabaseSync) {
     );
   `);
 
-  // Migrações seguras de bancos existentes das Fases 2/3
+  // Migrações seguras de bancos existentes das Fases 2/3/5
+  if (!hasColumn(db, "users", "role")) {
+    db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
+  }
+  if (!hasColumn(db, "users", "status")) {
+    db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
+  }
+  if (!hasColumn(db, "users", "max_devices")) {
+    db.exec("ALTER TABLE users ADD COLUMN max_devices INTEGER NOT NULL DEFAULT 5");
+  }
+  if (!hasColumn(db, "users", "expires_at")) {
+    db.exec("ALTER TABLE users ADD COLUMN expires_at INTEGER");
+  }
   if (!hasColumn(db, "channels", "tvg_id")) {
     db.exec("ALTER TABLE channels ADD COLUMN tvg_id TEXT");
   }
@@ -212,11 +232,27 @@ function initSchema(db: DatabaseSync) {
     );
   }
 
-  // Garante usuário demo padrão
+  // Garante usuário demo padrão (admin local para testes imediatos do painel /admin)
   db.prepare(`
-    INSERT OR IGNORE INTO users (id, email, name, password_hash, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(DEMO_USER_ID, DEMO_USER_EMAIL, "Conta Demo", "demo-no-password", Date.now());
+    INSERT OR IGNORE INTO users (id, email, name, password_hash, role, status, max_devices, expires_at, created_at)
+    VALUES (?, ?, ?, ?, 'admin', 'active', 10, NULL, ?)
+  `).run(DEMO_USER_ID, DEMO_USER_EMAIL, "Conta Demo (Admin)", "demo-no-password", Date.now());
+  db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(DEMO_USER_ID);
+
+  // Se já existir usuário real cadastrado e nenhum for admin ainda, promove o primeiro real para admin
+  const realAdminCount = (
+    db
+      .prepare("SELECT COUNT(*) as count FROM users WHERE id != ? AND role = 'admin'")
+      .get(DEMO_USER_ID) as { count: number }
+  ).count;
+  if (realAdminCount === 0) {
+    const firstReal = db
+      .prepare("SELECT id FROM users WHERE id != ? ORDER BY created_at ASC LIMIT 1")
+      .get(DEMO_USER_ID) as { id: string } | undefined;
+    if (firstReal) {
+      db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(firstReal.id);
+    }
+  }
 
   // Migra dados antigos (se tabelas da Fase 2/3 existirem) para user_favorites / user_category_prefs / user_watch_history
   const legacyTables = db
@@ -468,20 +504,53 @@ export function createUser(params: {
   email: string;
   name: string;
   passwordHash: string;
+  role?: "admin" | "user";
+  maxDevices?: number;
+  expiresAt?: number | null;
 }): UserRecord {
   const db = getDb();
+  const normalizedEmail = params.email.trim().toLowerCase();
+
+  // Primeiro usuário real (ou e-mail definido em LUMINA_ADMIN_EMAIL) ganha papel admin automaticamente
+  let resolvedRole: "admin" | "user" = params.role ?? "user";
+  if (!params.role) {
+    const envAdmin = process.env.LUMINA_ADMIN_EMAIL?.trim().toLowerCase();
+    const realUserCount = (
+      db
+        .prepare("SELECT COUNT(*) as count FROM users WHERE id != ?")
+        .get(DEMO_USER_ID) as { count: number }
+    ).count;
+    if (realUserCount === 0 || (envAdmin && envAdmin === normalizedEmail)) {
+      resolvedRole = "admin";
+    }
+  }
+
   const user: UserRecord = {
     id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    email: params.email.trim().toLowerCase(),
+    email: normalizedEmail,
     name: params.name.trim() || "Usuário Lumina",
     password_hash: params.passwordHash,
+    role: resolvedRole,
+    status: "active",
+    max_devices: params.maxDevices ?? 5,
+    expires_at: params.expiresAt ?? null,
     created_at: Date.now(),
   };
 
   db.prepare(`
-    INSERT INTO users (id, email, name, password_hash, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(user.id, user.email, user.name, user.password_hash, user.created_at);
+    INSERT INTO users (id, email, name, password_hash, role, status, max_devices, expires_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    user.id,
+    user.email,
+    user.name,
+    user.password_hash,
+    user.role,
+    user.status,
+    user.max_devices,
+    user.expires_at,
+    user.created_at
+  );
 
   seedDemoCatalogForUser(db, user.id);
   return user;
@@ -503,13 +572,17 @@ export function createSession(params: {
 
 export function getSessionUser(token: string): UserRecord | null {
   const db = getDb();
+  const now = Date.now();
   const row = db
     .prepare(
       `SELECT u.* FROM sessions s
        INNER JOIN users u ON u.id = s.user_id
-       WHERE s.token = ? AND s.expires_at > ?`
+       WHERE s.token = ?
+         AND s.expires_at > ?
+         AND u.status = 'active'
+         AND (u.expires_at IS NULL OR u.expires_at > ?)`
     )
-    .get(token, Date.now()) as UserRecord | undefined;
+    .get(token, now, now) as UserRecord | undefined;
   return row ?? null;
 }
 
@@ -1172,7 +1245,13 @@ export function getBootstrapData(userId: string = DEMO_USER_ID) {
 
   return {
     user: user
-      ? { id: user.id, name: user.name, email: user.email, isDemo: user.id === DEMO_USER_ID }
+      ? {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          isDemo: user.id === DEMO_USER_ID,
+        }
       : null,
     playlists,
     channels,
@@ -1468,4 +1547,293 @@ export function revokeDeviceById(userId: string, deviceId: string) {
     deviceId,
     userId
   );
+}
+
+/* ==================== PLATFORM SUPER-ADMIN REPOSITORY ==================== */
+
+export interface AdminUserSummary {
+  id: string;
+  name: string;
+  email: string;
+  role: "admin" | "user";
+  status: "active" | "suspended";
+  maxDevices: number;
+  expiresAt: number | null;
+  createdAt: number;
+  isDemo: boolean;
+  playlistCount: number;
+  channelCount: number;
+  deviceCount: number;
+  activeSessionCount: number;
+}
+
+export interface AdminSessionRecord {
+  tokenPrefix: string;
+  token: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  deviceLabel: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface AdminGlobalDeviceRecord {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  name: string;
+  platform: "android_tv" | "android_mobile" | "web";
+  model: string;
+  lastActive: string;
+  status: "online" | "idle";
+  ipMasked: string;
+}
+
+export function getPlatformAdminOverview() {
+  const db = getDb();
+  const now = Date.now();
+
+  // Remove sessões expiradas
+  db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(now);
+
+  const totalUsers = (
+    db.prepare("SELECT COUNT(*) as count FROM users").get() as { count: number }
+  ).count;
+  const activeUsers = (
+    db
+      .prepare(
+        "SELECT COUNT(*) as count FROM users WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)"
+      )
+      .get(now) as { count: number }
+  ).count;
+  const suspendedUsers = totalUsers - activeUsers;
+  const activeSessions = (
+    db.prepare("SELECT COUNT(*) as count FROM sessions WHERE expires_at > ?").get(now) as {
+      count: number;
+    }
+  ).count;
+  const totalPlaylists = (
+    db.prepare("SELECT COUNT(*) as count FROM playlists").get() as { count: number }
+  ).count;
+  const totalChannels = (
+    db.prepare("SELECT COUNT(*) as count FROM channels").get() as { count: number }
+  ).count;
+  const totalVod = (
+    db.prepare("SELECT COUNT(*) as count FROM vod_items").get() as { count: number }
+  ).count;
+  const totalDevices = (
+    db.prepare("SELECT COUNT(*) as count FROM devices").get() as { count: number }
+  ).count;
+
+  let dbSizeKb = 0;
+  try {
+    dbSizeKb = Math.round(fs.statSync(DB_PATH).size / 1024);
+  } catch {
+    dbSizeKb = 0;
+  }
+
+  const userRows = db
+    .prepare(
+      `SELECT
+        u.id,
+        u.name,
+        u.email,
+        u.role,
+        u.status,
+        u.max_devices,
+        u.expires_at,
+        u.created_at,
+        (SELECT COUNT(*) FROM playlists p WHERE p.user_id = u.id) as playlist_count,
+        (SELECT COUNT(*) FROM channels c INNER JOIN playlists p ON p.id = c.playlist_id WHERE p.user_id = u.id) as channel_count,
+        (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id) as device_count,
+        (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) as session_count
+      FROM users u
+      ORDER BY u.created_at DESC`
+    )
+    .all(now) as unknown as Array<{
+    id: string;
+    name: string;
+    email: string;
+    role: "admin" | "user";
+    status: "active" | "suspended";
+    max_devices: number;
+    expires_at: number | null;
+    created_at: number;
+    playlist_count: number;
+    channel_count: number;
+    device_count: number;
+    session_count: number;
+  }>;
+
+  const users: AdminUserSummary[] = userRows.map((u) => ({
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    role: u.role,
+    status: u.status,
+    maxDevices: u.max_devices,
+    expiresAt: u.expires_at,
+    createdAt: u.created_at,
+    isDemo: u.id === DEMO_USER_ID,
+    playlistCount: u.playlist_count,
+    channelCount: u.channel_count,
+    deviceCount: u.device_count,
+    activeSessionCount: u.session_count,
+  }));
+
+  const sessionRows = db
+    .prepare(
+      `SELECT s.token, s.user_id, u.name as user_name, u.email as user_email, s.device_label, s.created_at, s.expires_at
+       FROM sessions s
+       INNER JOIN users u ON u.id = s.user_id
+       WHERE s.expires_at > ?
+       ORDER BY s.created_at DESC
+       LIMIT 100`
+    )
+    .all(now) as unknown as Array<{
+    token: string;
+    user_id: string;
+    user_name: string;
+    user_email: string;
+    device_label: string;
+    created_at: number;
+    expires_at: number;
+  }>;
+
+  const sessions: AdminSessionRecord[] = sessionRows.map((s) => ({
+    token: s.token,
+    tokenPrefix: `${s.token.slice(0, 8)}...`,
+    userId: s.user_id,
+    userName: s.user_name,
+    userEmail: s.user_email,
+    deviceLabel: s.device_label,
+    createdAt: s.created_at,
+    expiresAt: s.expires_at,
+  }));
+
+  const globalDeviceRows = db
+    .prepare(
+      `SELECT d.id, d.user_id, u.name as user_name, u.email as user_email, d.name, d.platform, d.model, d.last_active, d.status, d.ip_masked
+       FROM devices d
+       INNER JOIN users u ON u.id = d.user_id
+       ORDER BY d.created_at DESC
+       LIMIT 150`
+    )
+    .all() as unknown as Array<{
+    id: string;
+    user_id: string;
+    user_name: string;
+    user_email: string;
+    name: string;
+    platform: "android_tv" | "android_mobile" | "web";
+    model: string;
+    last_active: string;
+    status: "online" | "idle";
+    ip_masked: string;
+  }>;
+
+  const globalDevices: AdminGlobalDeviceRecord[] = globalDeviceRows.map((d) => ({
+    id: d.id,
+    userId: d.user_id,
+    userName: d.user_name,
+    userEmail: d.user_email,
+    name: d.name,
+    platform: d.platform,
+    model: d.model,
+    lastActive: d.last_active,
+    status: d.status,
+    ipMasked: d.ip_masked,
+  }));
+
+  return {
+    metrics: {
+      totalUsers,
+      activeUsers,
+      suspendedUsers,
+      activeSessions,
+      totalPlaylists,
+      totalChannels,
+      totalVod,
+      totalDevices,
+      epg: getEpgStats(),
+      dbSizeKb,
+    },
+    users,
+    sessions,
+    globalDevices,
+  };
+}
+
+export function adminUpdateUser(
+  targetUserId: string,
+  updates: {
+    name?: string;
+    role?: "admin" | "user";
+    status?: "active" | "suspended";
+    maxDevices?: number;
+    expiresAt?: number | null;
+    newPasswordHash?: string;
+  }
+) {
+  const db = getDb();
+  const current = getUserById(targetUserId);
+  if (!current) throw new Error("Usuário não encontrado.");
+
+  const nextName = updates.name?.trim() || current.name;
+  const nextRole = updates.role ?? current.role;
+  const nextStatus = updates.status ?? current.status;
+  const nextMaxDevices =
+    typeof updates.maxDevices === "number" && updates.maxDevices > 0
+      ? Math.min(50, Math.round(updates.maxDevices))
+      : current.max_devices;
+  const nextExpiresAt =
+    updates.expiresAt === undefined ? current.expires_at : updates.expiresAt;
+  const nextPass = updates.newPasswordHash ?? current.password_hash;
+
+  db.prepare(`
+    UPDATE users
+    SET name = ?, role = ?, status = ?, max_devices = ?, expires_at = ?, password_hash = ?
+    WHERE id = ?
+  `).run(
+    nextName,
+    nextRole,
+    nextStatus,
+    nextMaxDevices,
+    nextExpiresAt,
+    nextPass,
+    targetUserId
+  );
+
+  // Se foi suspenso, derruba imediatamente todas as sessões ativas (web, celular, Chromecast)
+  if (nextStatus === "suspended") {
+    db.prepare("DELETE FROM sessions WHERE user_id = ?").run(targetUserId);
+  }
+}
+
+export function adminDeleteUser(targetUserId: string) {
+  const db = getDb();
+  if (targetUserId === DEMO_USER_ID) {
+    throw new Error("A conta Demo padrão não pode ser excluída.");
+  }
+  db.exec("BEGIN");
+  try {
+    db.prepare("DELETE FROM sessions WHERE user_id = ?").run(targetUserId);
+    db.prepare("DELETE FROM user_favorites WHERE user_id = ?").run(targetUserId);
+    db.prepare("DELETE FROM user_category_prefs WHERE user_id = ?").run(targetUserId);
+    db.prepare("DELETE FROM user_watch_history WHERE user_id = ?").run(targetUserId);
+    db.prepare("DELETE FROM devices WHERE user_id = ?").run(targetUserId);
+    db.prepare("DELETE FROM playlists WHERE user_id = ?").run(targetUserId);
+    db.prepare("DELETE FROM users WHERE id = ?").run(targetUserId);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+export function adminRevokeAnyDevice(deviceId: string) {
+  const db = getDb();
+  db.prepare("DELETE FROM devices WHERE id = ?").run(deviceId);
 }
