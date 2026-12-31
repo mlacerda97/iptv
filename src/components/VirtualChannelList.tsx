@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Star } from "lucide-react";
 import { LiveChannel } from "@/types/iptv";
+import { getArtwork } from "@/data/artwork";
 import { Backdrop, ChannelBadge, ProgressBar } from "./MediaArtwork";
 
 interface VirtualChannelListProps {
@@ -91,6 +92,20 @@ export function VirtualChannelList({
               accentTo={ch.accentTo}
               width={360}
             />
+            {!getArtwork(ch.id) && ch.logoUrl && (
+              <span className="absolute inset-0 flex items-center justify-center p-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={ch.logoUrl}
+                  alt=""
+                  loading="lazy"
+                  onError={(e) => {
+                    e.currentTarget.style.display = "none";
+                  }}
+                  className="max-h-[68%] max-w-[78%] object-contain drop-shadow"
+                />
+              </span>
+            )}
             <span className="absolute inset-0 bg-linear-to-t from-black/70 to-transparent to-50%" />
             <ProgressBar
               value={ch.currentProgram.progress}

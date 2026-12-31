@@ -972,6 +972,48 @@ export default function PlatformAdminPage() {
                 Tudo que você publicar aqui aparece automaticamente pronto para <strong>todos os usuários</strong> da plataforma (TV ao vivo, Top 10 Filmes, Top 10 Séries e Coleções).
               </p>
 
+              {/* Presets oficiais abertos do repositório iptv-org/iptv */}
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-soft">
+                  Fontes abertas iptv-org:
+                </span>
+                {[
+                  {
+                    label: "Brasil (br.m3u)",
+                    name: "iptv-org · Brasil (Canais Abertos)",
+                    url: "https://iptv-org.github.io/iptv/countries/br.m3u",
+                  },
+                  {
+                    label: "Português (por.m3u)",
+                    name: "iptv-org · Português (BR + PT)",
+                    url: "https://iptv-org.github.io/iptv/languages/por.m3u",
+                  },
+                  {
+                    label: "Filmes (movies.m3u)",
+                    name: "iptv-org · Canais de Filmes",
+                    url: "https://iptv-org.github.io/iptv/categories/movies.m3u",
+                  },
+                  {
+                    label: "Esportes (sports.m3u)",
+                    name: "iptv-org · Canais de Esportes",
+                    url: "https://iptv-org.github.io/iptv/categories/sports.m3u",
+                  },
+                ].map((preset) => (
+                  <button
+                    key={preset.url}
+                    type="button"
+                    onClick={() => {
+                      setGMode("m3u_url");
+                      setGName(preset.name);
+                      setGUrl(preset.url);
+                    }}
+                    className="h-8 rounded-full bg-raised px-3 text-xs font-semibold text-lamp hover:bg-line"
+                  >
+                    + {preset.label}
+                  </button>
+                ))}
+              </div>
+
               <form onSubmit={handleImportGlobalSource} className="mt-5 space-y-4">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-soft">

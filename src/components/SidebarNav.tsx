@@ -87,6 +87,7 @@ export function SidebarNav({
             return (
               <button
                 key={item.id}
+                data-tv-auto-tab="true"
                 onClick={() => onChangeSection(item.id)}
                 aria-current={active ? "page" : undefined}
                 className={`h-11 whitespace-nowrap rounded-full px-3.5 text-[0.9375rem] transition-colors ${

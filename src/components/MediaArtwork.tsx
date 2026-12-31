@@ -184,6 +184,9 @@ export function ChannelCard({
   className?: string;
 }) {
   const program = channel.currentProgram;
+  const hasCuratedArt = Boolean(getArtwork(channel.id));
+  const [logoFailed, setLogoFailed] = useState(false);
+
   return (
     <button
       onClick={() => onPlay(channel)}
@@ -196,6 +199,18 @@ export function ChannelCard({
           accentFrom={channel.accentFrom}
           accentTo={channel.accentTo}
         />
+        {!hasCuratedArt && channel.logoUrl && !logoFailed && (
+          <span className="absolute inset-0 flex items-center justify-center p-6">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={channel.logoUrl}
+              alt=""
+              loading="lazy"
+              onError={() => setLogoFailed(true)}
+              className="max-h-[56%] max-w-[68%] object-contain drop-shadow-[0_6px_18px_rgba(0,0,0,0.65)]"
+            />
+          </span>
+        )}
         <span className="absolute inset-0 bg-linear-to-t from-black/80 to-transparent to-55%" />
         <LiveTag className="absolute left-3 top-3" />
         <ProgressBar value={program.progress} className="absolute inset-x-3 bottom-3" />
@@ -205,7 +220,7 @@ export function ChannelCard({
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[0.9375rem] font-semibold">{program.title}</span>
           <span className="block truncate text-sm text-muted">
-            {channel.name} · até {program.endTime}
+            {channel.name} · {program.endTime === "24h" ? channel.category : `até ${program.endTime}`}
           </span>
         </span>
       </span>

@@ -1,13 +1,67 @@
 import { LiveChannel } from "@/types/iptv";
 
 const PALETTES: Array<[string, string]> = [
-  ["#2563EB", "#4F46E5"],
-  ["#7C3AED", "#DB2777"],
-  ["#0891B2", "#2563EB"],
-  ["#EA580C", "#E11D48"],
-  ["#059669", "#0D9488"],
-  ["#4F46E5", "#9333EA"],
+  ["#1E293B", "#3B82F6"],
+  ["#2E1065", "#7C3AED"],
+  ["#0F172A", "#0891B2"],
+  ["#3B0764", "#DB2777"],
+  ["#064E3B", "#10B981"],
+  ["#451A03", "#D97706"],
 ];
+
+const CATEGORY_MAP_PT: Record<string, string> = {
+  movies: "Cinema",
+  cinema: "Cinema",
+  series: "Séries",
+  news: "Notícias",
+  sports: "Esportes",
+  sport: "Esportes",
+  kids: "Infantil",
+  animation: "Infantil",
+  family: "Infantil",
+  documentary: "Documentários",
+  documentaries: "Documentários",
+  science: "Documentários",
+  music: "Música",
+  entertainment: "Entretenimento",
+  comedy: "Entretenimento",
+  classic: "Clássicos",
+  culture: "Cultura & Educação",
+  education: "Cultura & Educação",
+  religious: "Religioso",
+  lifestyle: "Estilo de Vida",
+  cooking: "Estilo de Vida",
+  travel: "Estilo de Vida",
+  outdoor: "Estilo de Vida",
+  auto: "Esportes",
+  business: "Negócios",
+  shop: "Compras",
+  legislative: "Notícias",
+  weather: "Notícias",
+  general: "Variedades",
+  undefined: "Variedades",
+  other: "Variedades",
+};
+
+function normalizeCategory(rawGroup?: string): string {
+  if (!rawGroup) return "Variedades";
+  const parts = rawGroup
+    .split(/[;|/]/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (parts.length === 0) return "Variedades";
+
+  // Escolhe a categoria mais específica (evita "General" / "Undefined" se houver outra melhor)
+  const preferred =
+    parts.find((p) => {
+      const low = p.toLowerCase();
+      return low !== "general" && low !== "undefined" && low !== "other";
+    }) ?? parts[0];
+
+  const mapped = CATEGORY_MAP_PT[preferred.toLowerCase()];
+  return mapped || preferred;
+}
 
 function extractAttr(line: string, attr: string): string | undefined {
   const regex = new RegExp(`${attr}="([^"]*)"`, "i");
@@ -17,12 +71,14 @@ function extractAttr(line: string, attr: string): string | undefined {
 
 export function parseM3UContent(content: string, playlistId: string): LiveChannel[] {
   const lines = content
+    .replace(/^\uFEFF/, "")
     .replace(/\r\n/g, "\n")
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
 
   const channels: LiveChannel[] = [];
+  const seenUrls = new Set<string>();
   let pendingMeta: string | null = null;
 
   for (let i = 0; i < lines.length; i++) {
@@ -30,30 +86,48 @@ export function parseM3UContent(content: string, playlistId: string): LiveChanne
     if (line.startsWith("#EXTINF")) {
       pendingMeta = line;
     } else if (!line.startsWith("#") && pendingMeta) {
+      // Evita duplicatas idênticas dentro da mesma lista
+      if (seenUrls.has(line)) {
+        pendingMeta = null;
+        continue;
+      }
+      seenUrls.add(line);
+
       const commaIdx = pendingMeta.lastIndexOf(",");
-      const rawName = commaIdx >= 0 ? pendingMeta.slice(commaIdx + 1).trim() : "Canal Importado";
-      const name = rawName || extractAttr(pendingMeta, "tvg-name") || `Canal ${channels.length + 1}`;
-      const category = extractAttr(pendingMeta, "group-title") || "Importados";
+      const rawName =
+        commaIdx >= 0 ? pendingMeta.slice(commaIdx + 1).trim() : "Canal Importado";
+      const fullLabel =
+        rawName || extractAttr(pendingMeta, "tvg-name") || `Canal ${channels.length + 1}`;
+
+      const quality: "4K" | "FHD" | "HD" = /2160p|4k|uhd/i.test(fullLabel)
+        ? "4K"
+        : /1080p|fhd/i.test(fullLabel)
+          ? "FHD"
+          : "HD";
+
+      // Limpa sufixos técnicos do iptv-org como "(1080p)", "(720p)", "[Not 24/7]", "[Geo-blocked]"
+      const cleanName =
+        fullLabel
+          .replace(/\s*\(\d{3,4}p\)/gi, "")
+          .replace(/\s*\[(not 24\/7|geo-blocked)\]/gi, "")
+          .replace(/\s+/g, " ")
+          .trim() || fullLabel;
+
+      const category = normalizeCategory(extractAttr(pendingMeta, "group-title"));
       const tvgId = extractAttr(pendingMeta, "tvg-id") || undefined;
       const logoUrl = extractAttr(pendingMeta, "tvg-logo");
       const palette = PALETTES[channels.length % PALETTES.length];
-      const words = name.split(/\s+/).filter(Boolean);
+      const words = cleanName.split(/\s+/).filter(Boolean);
       const shortCode =
         words.length >= 2
           ? (words[0][0] + words[1][0]).toUpperCase()
-          : name.slice(0, 3).toUpperCase();
-
-      const quality: "4K" | "FHD" | "HD" = /4k|uhd/i.test(name)
-        ? "4K"
-        : /fhd|1080/i.test(name)
-          ? "FHD"
-          : "HD";
+          : cleanName.slice(0, 3).toUpperCase();
 
       channels.push({
         id: `${playlistId}-ch-${channels.length + 1}`,
         tvgId,
         number: String(200 + channels.length + 1),
-        name,
+        name: cleanName,
         shortCode,
         category,
         streamUrl: line,
@@ -64,24 +138,14 @@ export function parseM3UContent(content: string, playlistId: string): LiveChanne
         playlistId,
         currentProgram: {
           id: `epg-${playlistId}-${channels.length}-now`,
-          title: `Transmissão Ao Vivo · ${name}`,
-          description: "Stream carregado da sua lista M3U importada. Vincule uma URL de EPG XMLTV para exibir a grade completa.",
-          startTime: "16:00",
-          endTime: "18:00",
-          progress: 48,
+          title: `Ao Vivo · ${cleanName}`,
+          description: `Transmissão aberta na categoria ${category}. Sincronize um guia XMLTV para exibir a grade horária completa.`,
+          startTime: "Ao Vivo",
+          endTime: "24h",
+          progress: 50,
           category,
         },
-        nextPrograms: [
-          {
-            id: `epg-${playlistId}-${channels.length}-next1`,
-            title: "Programação em Sequência",
-            description: "Próxima atração programada no guia eletrônico.",
-            startTime: "18:00",
-            endTime: "19:30",
-            progress: 0,
-            category,
-          },
-        ],
+        nextPrograms: [],
       });
 
       pendingMeta = null;

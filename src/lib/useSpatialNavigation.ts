@@ -172,8 +172,24 @@ export function useSpatialNavigation(options: {
         return;
       }
 
-      const next = findNextFocusable(active, direction);
+      let next = findNextFocusable(active, direction);
       if (next) {
+        const isTvMode = document.body.dataset.tvMode === "true";
+
+        // Ao subir do conteúdo para o topo, aterrissa na aba ativa atual em vez de pular para outra aba
+        if (
+          direction === "up" &&
+          !active.closest("header") &&
+          next.closest("header")
+        ) {
+          const activeTab = document.querySelector<HTMLElement>(
+            'header [data-tv-auto-tab="true"][aria-current="page"]'
+          );
+          if (activeTab && isVisibleFocusable(activeTab)) {
+            next = activeTab;
+          }
+        }
+
         e.preventDefault();
         next.focus({ preventScroll: true });
         next.scrollIntoView({
@@ -181,6 +197,16 @@ export function useSpatialNavigation(options: {
           block: "nearest",
           inline: "nearest",
         });
+
+        // No Modo TV, mover ← / → nas abas principais (Início, TV ao vivo, Filmes, Séries) entra automaticamente
+        if (
+          isTvMode &&
+          (direction === "left" || direction === "right") &&
+          next.dataset.tvAutoTab === "true" &&
+          next.getAttribute("aria-current") !== "page"
+        ) {
+          next.click();
+        }
       }
     };
 
